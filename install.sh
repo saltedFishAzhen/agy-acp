@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Antigravity Tools Install Script (Linux + macOS)
+# Agy ACP Install Script (Linux + macOS)
 # Usage: curl -fsSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/install.sh | bash
 #
 # Environment variables:
@@ -16,8 +16,8 @@ BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
 REPO="saltedFishAzhen/agy-acp"
-APP_NAME="Antigravity Tools"
-APP_ID="com.lbjlaq.antigravity-tools"
+APP_NAME="Agy ACP"
+APP_ID="com.saltedfishazhen.agy-acp"
 GITHUB_API="https://api.github.com/repos/${REPO}/releases"
 
 # Helper functions
@@ -156,25 +156,25 @@ build_download_url() {
         linux)
             case "$PKG_EXT" in
                 deb)
-                    # Antigravity.Tools_4.3.0_amd64.deb or _arm64.deb
-                    DOWNLOAD_URL="${base_url}/Antigravity.Tools_${RELEASE_VERSION}_${DEB_ARCH}.deb"
-                    FILENAME="Antigravity.Tools_${RELEASE_VERSION}_${DEB_ARCH}.deb"
+                    # Agy.ACP_4.3.0_amd64.deb or _arm64.deb
+                    DOWNLOAD_URL="${base_url}/Agy.ACP_${RELEASE_VERSION}_${DEB_ARCH}.deb"
+                    FILENAME="Agy.ACP_${RELEASE_VERSION}_${DEB_ARCH}.deb"
                     ;;
                 rpm)
-                    # Antigravity.Tools-4.3.0-1.x86_64.rpm or -1.aarch64.rpm
-                    DOWNLOAD_URL="${base_url}/Antigravity.Tools-${RELEASE_VERSION}-1.${RPM_ARCH}.rpm"
-                    FILENAME="Antigravity.Tools-${RELEASE_VERSION}-1.${RPM_ARCH}.rpm"
+                    # Agy.ACP-4.3.0-1.x86_64.rpm or -1.aarch64.rpm
+                    DOWNLOAD_URL="${base_url}/Agy.ACP-${RELEASE_VERSION}-1.${RPM_ARCH}.rpm"
+                    FILENAME="Agy.ACP-${RELEASE_VERSION}-1.${RPM_ARCH}.rpm"
                     ;;
                 AppImage)
-                    # Antigravity.Tools_4.3.0_amd64.AppImage or _aarch64.AppImage
+                    # Agy.ACP_4.3.0_amd64.AppImage or _aarch64.AppImage
                     local appimage_arch
                     if [[ "$ARCH_LABEL" == "x86_64" ]]; then
                         appimage_arch="amd64"
                     else
                         appimage_arch="aarch64"
                     fi
-                    DOWNLOAD_URL="${base_url}/Antigravity.Tools_${RELEASE_VERSION}_${appimage_arch}.AppImage"
-                    FILENAME="Antigravity.Tools_${RELEASE_VERSION}_${appimage_arch}.AppImage"
+                    DOWNLOAD_URL="${base_url}/Agy.ACP_${RELEASE_VERSION}_${appimage_arch}.AppImage"
+                    FILENAME="Agy.ACP_${RELEASE_VERSION}_${appimage_arch}.AppImage"
                     ;;
             esac
             ;;
@@ -185,8 +185,8 @@ build_download_url() {
             else
                 mac_arch="aarch64"
             fi
-            DOWNLOAD_URL="${base_url}/Antigravity.Tools_${RELEASE_VERSION}_${mac_arch}.dmg"
-            FILENAME="Antigravity.Tools_${RELEASE_VERSION}_${mac_arch}.dmg"
+            DOWNLOAD_URL="${base_url}/Agy.ACP_${RELEASE_VERSION}_${mac_arch}.dmg"
+            FILENAME="Agy.ACP_${RELEASE_VERSION}_${mac_arch}.dmg"
             ;;
     esac
 
@@ -227,10 +227,10 @@ install_linux() {
             local install_dir="${HOME}/.local/bin"
             run mkdir -p "$install_dir"
             run chmod +x "$DOWNLOAD_PATH"
-            run cp "$DOWNLOAD_PATH" "${install_dir}/antigravity-tools"
+            run cp "$DOWNLOAD_PATH" "${install_dir}/agy-acp"
 
             if [[ ":$PATH:" != *":${install_dir}:"* ]]; then
-                warn "Add ${install_dir} to your PATH to run antigravity-tools from anywhere"
+                warn "Add ${install_dir} to your PATH to run agy-acp from anywhere"
 
                 local shell_name rc_file export_line
                 shell_name="$(basename "${SHELL:-/bin/bash}")"

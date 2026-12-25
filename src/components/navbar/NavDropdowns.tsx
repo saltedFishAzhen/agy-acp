@@ -177,7 +177,7 @@ export function NavigationDropdown({
                 <CurrentIcon className="w-4 h-4 text-gray-700 dark:text-gray-300" aria-hidden="true" />
                 {/* 根据 showLabel 控制文字显示 */}
                 {showLabel && (
-                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300 whitespace-nowrap">
                         {currentItem.label}
                     </span>
                 )}

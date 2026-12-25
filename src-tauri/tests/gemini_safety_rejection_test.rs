@@ -15,26 +15,24 @@
 //! 11. 明确安全拒绝不触发首包误判与自动重试
 //! 12. Thought Signature / Function Calling 回归
 
-use antigravity_tools_lib::proxy::mappers::claude::collector::collect_stream_to_json as collect_claude_stream;
-use antigravity_tools_lib::proxy::mappers::claude::create_claude_sse_stream_with_anchor;
-use antigravity_tools_lib::proxy::mappers::claude::models::{ContentBlock, GeminiResponse};
-use antigravity_tools_lib::proxy::mappers::claude::response::transform_response as transform_claude_non_stream;
-use antigravity_tools_lib::proxy::mappers::gemini::collector::collect_stream_to_json as collect_gemini_stream;
-use antigravity_tools_lib::proxy::mappers::gemini::streaming::GeminiStreamHandler;
-use antigravity_tools_lib::proxy::mappers::openai::collector::collect_stream_to_json as collect_openai_stream;
-use antigravity_tools_lib::proxy::mappers::openai::models::OpenAIContent;
-use antigravity_tools_lib::proxy::mappers::openai::response::transform_openai_response;
-use antigravity_tools_lib::proxy::mappers::openai::streaming::{
+use agy_acp_lib::proxy::mappers::claude::collector::collect_stream_to_json as collect_claude_stream;
+use agy_acp_lib::proxy::mappers::claude::create_claude_sse_stream_with_anchor;
+use agy_acp_lib::proxy::mappers::claude::models::{ContentBlock, GeminiResponse};
+use agy_acp_lib::proxy::mappers::claude::response::transform_response as transform_claude_non_stream;
+use agy_acp_lib::proxy::mappers::gemini::collector::collect_stream_to_json as collect_gemini_stream;
+use agy_acp_lib::proxy::mappers::gemini::streaming::GeminiStreamHandler;
+use agy_acp_lib::proxy::mappers::openai::collector::collect_stream_to_json as collect_openai_stream;
+use agy_acp_lib::proxy::mappers::openai::models::OpenAIContent;
+use agy_acp_lib::proxy::mappers::openai::response::transform_openai_response;
+use agy_acp_lib::proxy::mappers::openai::streaming::{
     create_codex_sse_stream_with_anchor, create_openai_sse_stream_with_anchor,
 };
-use antigravity_tools_lib::proxy::pipeline::stream_lifecycle::{
-    run_stream_lifecycle, StreamLifecycleConfig,
-};
-use antigravity_tools_lib::proxy::pipeline::stream_peek::{
+use agy_acp_lib::proxy::pipeline::stream_lifecycle::{run_stream_lifecycle, StreamLifecycleConfig};
+use agy_acp_lib::proxy::pipeline::stream_peek::{
     has_anthropic_error_event, has_openai_error_event, is_heartbeat, peek_first_data, PeekOutcome,
     StreamDialect,
 };
-use antigravity_tools_lib::proxy::thinking_store::{compute_causal_anchor, ThinkingStore};
+use agy_acp_lib::proxy::thinking_store::{compute_causal_anchor, ThinkingStore};
 use bytes::Bytes;
 use futures::{stream, Stream, StreamExt};
 use serde_json::{json, Value};
@@ -60,10 +58,6 @@ fn make_gemini_sse_stream(
         "gemini-3.5-pro".to_string(),
         1,
         "root".to_string(),
-        false,
-        None,
-        String::new(),
-        String::new(),
     );
     let config = StreamLifecycleConfig::new("gemini", "test_gemini_sse", "test".to_string());
     run_stream_lifecycle(make_raw_stream(items), handler, config)

@@ -8,9 +8,6 @@ use tokio::sync::RwLock;
 use tracing::{debug, info};
 
 #[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
-
-#[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 #[cfg(target_os = "windows")]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
@@ -111,7 +108,7 @@ impl CloudflaredManager {
     }
 
     fn current_bin_path(&self) -> PathBuf {
-        crate::modules::account::get_data_dir()
+        crate::modules::data_dir::get_data_dir()
             .map(|dir| dir.join("bin").join(Self::cloudflared_bin_name()))
             .unwrap_or_else(|_| self.bin_path.clone())
     }
@@ -534,6 +531,7 @@ fn extract_tunnel_url(line: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
 
     #[cfg(unix)]

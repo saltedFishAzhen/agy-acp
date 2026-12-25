@@ -51,9 +51,39 @@ pub struct BridgeConfig {
     pub gemini_dir: PathBuf,
     /// 会话工作目录的父目录；目录里只有代理定义，不含任何用户文件。
     pub work_dir: PathBuf,
+    /// agy 访问外网使用的代理；`None` 表示直连，不沿用网关进程自身的代理环境变量。
+    pub proxy: Option<String>,
 }
 
 impl BridgeConfig {
+    /// 本机回环必须直连，否则 agy 访问网关提供的 MCP 工具时会绕到代理上。
+    fn proxy_env(&self) -> Vec<(String, String)> {
+        let proxy = self.proxy.clone().unwrap_or_default();
+        let mut bypass: Vec<String> = ["NO_PROXY", "no_proxy"]
+            .iter()
+            .find_map(|key| std::env::var(key).ok())
+            .map(|value| value.split(',').map(|v| v.trim().to_string()).collect())
+            .unwrap_or_default();
+        bypass.retain(|host| !host.is_empty());
+        for host in ["127.0.0.1", "localhost", "::1"] {
+            if !bypass.iter().any(|h| h == host) {
+                bypass.push(host.to_string());
+            }
+        }
+        let bypass = bypass.join(",");
+        ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]
+            .into_iter()
+            .map(|key| (key, &proxy))
+            .chain([("NO_PROXY", &bypass)])
+            .flat_map(|(key, value)| {
+                [
+                    (key.to_string(), value.clone()),
+                    (key.to_ascii_lowercase(), value.clone()),
+                ]
+            })
+            .collect()
+    }
+
     /// 用户需要在终端里执行的登录命令；登录态保存在 `gemini_dir`，路径必须与运行时一致。
     pub fn login_command(&self) -> String {
         let agy = self.agy_path.display().to_string();
@@ -502,10 +532,13 @@ impl Agent {
             cwd: cwd.clone(),
             // 上下文由客户端管理；用户为自己的 agy 设置的压缩阈值会让网关会话提前丢失历史。
             // 上游限流时 agy 默认会静默退避重试数分钟，期间客户端收不到任何信息；直接把错误交给客户端处理。
-            env: vec![
+            env: [
                 ("AGY_CLI_AUTO_COMPACT_OVERRIDE".into(), "95%".into()),
                 ("AGY_CLI_MODEL_API_MAX_RETRIES".into(), "0".into()),
-            ],
+            ]
+            .into_iter()
+            .chain(config.proxy_env())
+            .collect(),
         })
         .await?;
         let routes = Arc::new(Mutex::new(Routes::default()));
@@ -915,6 +948,32 @@ pub(crate) fn agent_error(text: &str) -> Option<BridgeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_proxy_never_comes_from_the_gateway_environment() {
+        let config = |proxy: Option<&str>| BridgeConfig {
+            agy_path: "agy".into(),
+            gemini_dir: "gemini".into(),
+            work_dir: "work".into(),
+            proxy: proxy.map(str::to_string),
+        };
+        let value = |proxy: Option<&str>, key: &str| {
+            let env = config(proxy).proxy_env();
+            env.into_iter().find(|(name, _)| name == key).unwrap().1
+        };
+        for key in ["HTTP_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+            assert_eq!(value(Some("http://127.0.0.1:7890"), key), "http://127.0.0.1:7890");
+            // 直连必须显式置空，否则 agy 会继承网关进程自己的代理变量。
+            assert_eq!(value(None, key), "");
+        }
+        // 本机 MCP 端点不能走代理。
+        for key in ["NO_PROXY", "no_proxy"] {
+            let bypass = value(Some("http://127.0.0.1:7890"), key);
+            for host in ["127.0.0.1", "localhost", "::1"] {
+                assert!(bypass.split(',').any(|item| item == host), "{bypass}");
+            }
+        }
+    }
 
     #[test]
     fn recognises_agent_errors_only_in_their_own_format() {

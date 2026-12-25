@@ -5,13 +5,11 @@ export interface UpstreamProxyConfig {
 }
 
 export interface AcpConfig {
-    enabled: boolean;
     agy_path?: string | null;
     gemini_dir?: string | null;
 }
 
 export interface AcpStatus {
-    enabled: boolean;
     running: boolean;
     logged_in: boolean;
     agy_version?: string | null;
@@ -20,19 +18,8 @@ export interface AcpStatus {
     error?: string | null;
 }
 
-export type ModelBindingPolicy = 'exclusive' | 'priority';
-
-export interface ModelAccountBinding {
-    id: string;
-    pattern: string;
-    account_ids: string[];
-    policy: ModelBindingPolicy;
-    enabled: boolean;
-}
-
 export interface ProxyConfig {
     enabled: boolean;
-    model_bindings?: ModelAccountBinding[];
     allow_lan_access?: boolean;
     auth_mode?: 'off' | 'strict' | 'all_except_health' | 'auto';
     port: number;
@@ -50,38 +37,14 @@ export interface ProxyConfig {
     debug_logging?: DebugLoggingConfig;
     upstream_proxy: UpstreamProxyConfig;
     acp?: AcpConfig;
-    preferred_account_id?: string | null;
-    scheduling?: StickySessionConfig;
     experimental?: ExperimentalConfig;
-    user_agent_override?: string;
-    saved_user_agent?: string;
-    hub_version?: string;
-    hub_cl?: string;
-    hub_platform?: 'windows' | 'linux';
     thinking_budget?: ThinkingBudgetConfig;
     global_system_prompt?: GlobalSystemPromptConfig;
     prompt_rewrite?: PromptRewriteConfig;
     image_thinking_mode?: 'enabled' | 'disabled'; // [NEW] 图像思维模式开关
-    only_raw_quota_models?: boolean; // [NEW] 是否只暴露真实配额模型
-    hide_unlisted_official_models?: boolean; // [Issue #4358] 隐藏/禁止调用官方客户端未展示模型
     blocked_models?: string[]; // [Issue #4358] 自定义隐藏/禁止调用模型黑名单
-    proxy_pool?: ProxyPoolConfig;
     multimodal?: MultimodalConfig;
     stream_timeouts?: StreamTimeoutConfig;
-    upload_timeouts?: UploadTimeoutConfig;
-    qos_auto_jail?: boolean; // [NEW] 遇到限流账号自动进小黑屋 (QoS 降速熔断)
-}
-
-export interface UploadTimeoutConfig {
-    connect_secs?: number;
-    min_upload_mbps?: number;
-    extra_wait_ratio?: number;
-    stall_secs?: number;
-    /** @deprecated 已合并进 StreamTimeoutConfig.initial_ttft_secs；新代码不要再读写。 */
-    header_wait_secs?: number;
-    large_body_threshold_mb?: number;
-    large_body_endpoint_attempts?: number;
-    http2_keepalive_enabled?: boolean;
 }
 
 export interface StreamTimeoutConfig {
@@ -337,38 +300,9 @@ export interface DebugLoggingConfig {
     retention_days?: number;
 }
 
-export type SchedulingMode = 'CacheFirst' | 'Balance' | 'PerformanceFirst';
-export type AffinityScope = 'session' | 'api_key';
-
-export interface StickySessionConfig {
-    mode: SchedulingMode;
-    max_wait_seconds: number;
-    request_429_grace_ms?: number;
-    max_spillover_accounts?: number;
-    affinity_scope?: AffinityScope;
-    cache_settling_delay_ms?: number;
-}
-
-export interface ScheduledWarmupConfig {
-    enabled: boolean;
-    monitored_models: string[];
-}
-
-export interface QuotaProtectionConfig {
-    enabled: boolean;
-    threshold_percentage: number; // 1-99
-    monitored_models: string[];
-}
-
-export interface PinnedQuotaModelsConfig {
-    models: string[];
-}
-
 export interface ExperimentalConfig {
     enable_usage_scaling: boolean;
     payload_storage_mode?: 'simple' | 'full';
-    request_type_mode?: 'agent' | 'standard' | 'none';
-    auto_ban_probe_on_quota?: boolean;
     log_retention_days?: number;
     thinking_store_enabled?: boolean;
     thinking_retention_days?: number;
@@ -379,52 +313,16 @@ export interface ExperimentalConfig {
     enable_global_compaction_strip?: boolean;
 }
 
-export interface CircuitBreakerConfig {
-    enabled: boolean;
-    backoff_steps: number[];
-    lock_on_zero_quota?: boolean;
-}
-
-export interface ClassicAutoSwitchConfig {
-    enabled: boolean;
-    threshold_percentage: number;
-    monitored_models: string[];
-    targets?: string[];
-}
-
 export interface AppConfig {
     config_revision?: number;
     language: string;
     theme: string;
-    auto_refresh: boolean;
-    refresh_interval: number;
-    idle_refresh_interval?: number | null;
-    /** 启动完成、账号加载就绪后异步刷新一次全部配额 */
-    startup_refresh?: boolean;
-    /** 批量配额刷新与启动探测时的同时探测账号数（滑动窗口容量），默认 5，范围 1~20 */
-    refresh_concurrency?: number;
-    /** 全量配额刷新的滑动窗口延迟（秒）；账号完成后等待该时间再让位给下一个账号 */
-    refresh_slide_delay_secs?: number;
-    auto_sync: boolean;
-    sync_interval: number;
-    auto_switch_classic_depleted?: boolean; // [NEW] 兼容旧版开关
-    classic_auto_switch?: ClassicAutoSwitchConfig; // [NEW] 经典款配额自动热切换配置
-    default_export_path?: string;
-    antigravity_executable?: string; // [NEW] 手动指定的反重力程序路径
-    antigravity_ide_executable?: string; // [NEW] 手动指定的 Antigravity IDE 程序路径
-    antigravity_cli_executable?: string; // [NEW] 手动指定的 Antigravity CLI (agy) 路径
-    antigravity_args?: string[]; // [NEW] Antigravity 启动参数
     auto_launch?: boolean; // 开机自动启动
     quiet_autostart?: boolean; // 开机自启时留在托盘。缺省视为开启
     auto_check_update?: boolean; // 自动检查更新
     update_check_interval?: number; // 更新检查间隔（小时）
     update_channel?: 'stable' | 'beta'; // 更新通道：正式版 vs 预览版
-    accounts_page_size?: number; // 账号列表每页显示数量,默认 0 表示自动计算
     hidden_menu_items?: string[]; // 隐藏的菜单项路径列表
-    scheduled_warmup: ScheduledWarmupConfig;
-    quota_protection: QuotaProtectionConfig; // [NEW] 配额保护配置
-    pinned_quota_models: PinnedQuotaModelsConfig; // [NEW] 配额关注列表
-    circuit_breaker: CircuitBreakerConfig; // [NEW] 熔断器配置
     proxy: ProxyConfig;
     cloudflared: CloudflaredConfig; // [NEW] Cloudflared 配置
     lightweight_mode?: boolean; // [NEW] 轻量模式：关闭到托盘时释放 WebView
@@ -432,9 +330,6 @@ export interface AppConfig {
     suggestion_delete_thinking_store?: boolean; // [NEW] 建议删除历史思考块缓存开关
     thinking_cleanup_dismissed?: boolean; // [NEW] 用户是否已确认/忽略该建议
     dismissed_thinking_cleanup_version?: string; // [NEW] 用户已确认或忽略建议的目标版本号
-    wsl_sync_enabled?: boolean; // [NEW] 同步更新 WSL 远程环境账号登录状态
-    wsl_custom_home?: string; // [NEW] 自定义 WSL 用户主目录路径（例如 \\wsl.localhost\Ubuntu\home\username）
-    silent_mode?: boolean; // [NEW] 静默常驻模式：暂停后台自动探测，仅保留手动切号与手动刷新
 }
 
 // ============================================================================
@@ -458,53 +353,3 @@ export interface CloudflaredStatus {
     url?: string;
     error?: string;
 }
-
-// ============================================================================
-// 代理池类型定义
-// ============================================================================
-
-export interface ProxyAuth {
-    username: string;
-    password?: string;
-}
-
-export interface ProxyEntry {
-    id: string;
-    name: string;
-    url: string;
-    skip_tls_verify?: boolean;
-    auth?: ProxyAuth;
-    enabled: boolean;
-    priority: number;
-    tags: string[];
-    max_accounts?: number;
-    health_check_url?: string;
-    last_check_time?: number;
-    is_healthy: boolean;
-    latency?: number; // [NEW] 延迟 (毫秒)
-}
-
-// export type ProxyPoolMode = 'global' | 'per_account' | 'hybrid'; // [REMOVED]
-
-export type ProxySelectionStrategy = 'round_robin' | 'random' | 'priority' | 'least_connections' | 'weighted_round_robin';
-
-export interface ProxyPoolConfig {
-    enabled: boolean;
-    // mode: ProxyPoolMode; // [REMOVED]
-    proxies: ProxyEntry[];
-    health_check_interval: number;
-    auto_failover: boolean;
-    strategy: ProxySelectionStrategy;
-    strict_mode?: boolean;
-    account_bindings?: Record<string, string>;
-}
-
-export interface HubFingerprint {
-    version: string;
-    cl: string;
-    user_agent: string;
-    source: 'custom' | 'remote' | 'local' | 'baseline';
-    latest_remote_version?: string;
-    update_available?: boolean;
-}
-

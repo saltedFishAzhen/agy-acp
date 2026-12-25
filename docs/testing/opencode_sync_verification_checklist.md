@@ -5,9 +5,9 @@
 ## 1. Pre-check
 
 ### 1.1 Backup Files Path
-- [ ] Verify backup suffix: `.antigravity-manager.bak` (new) and `.antigravity.bak` (legacy)
-- [ ] Verify backup location: `~/.config/opencode/opencode.json.antigravity-manager.bak`
-- [ ] Verify accounts backup: `~/.config/opencode/antigravity-accounts.json.antigravity-manager.bak`
+- [ ] Verify backup suffix: `.agy-acp.bak` (new) and `.antigravity.bak` (legacy)
+- [ ] Verify backup location: `~/.config/opencode/opencode.json.agy-acp.bak`
+- [ ] Verify accounts backup: `~/.config/opencode/antigravity-accounts.json.agy-acp.bak`
 
 ### 1.2 Plugin Installation Scenarios
 | Scenario | Expected Behavior |
@@ -21,9 +21,9 @@
 ## 2. Sync Behavior Verification
 
 ### 2.1 Provider Creation
-- [ ] `provider.antigravity-manager` created with correct structure
+- [ ] `provider.agy-acp` created with correct structure
 - [ ] `npm`: `@ai-sdk/anthropic`
-- [ ] `name`: `Antigravity Manager`
+- [ ] `name`: `Agy ACP`
 - [ ] `options.baseURL`: ends with `/v1` (auto-normalized)
 - [ ] `options.apiKey`: matches proxy API key
 
@@ -56,7 +56,7 @@
 
 ### 3.1 Claude Thinking Models
 ```bash
-opencode run "test" --model antigravity-manager/claude-sonnet-4-6 --variant high
+opencode run "test" --model agy-acp/claude-sonnet-4-6 --variant high
 ```
 - [ ] `--variant low` → `thinkingBudget: 8192`
 - [ ] `--variant medium` → `thinkingBudget: 16384`
@@ -65,7 +65,7 @@ opencode run "test" --model antigravity-manager/claude-sonnet-4-6 --variant high
 
 ### 3.2 Gemini 3 Pro Models
 ```bash
-opencode run "test" --model antigravity-manager/gemini-3-pro-high --variant low
+opencode run "test" --model agy-acp/gemini-3-pro-high --variant low
 ```
 - [ ] `--variant low` → `thinkingLevel: "low"`
 - [ ] `--variant high` → `thinkingLevel: "high"`
@@ -100,14 +100,14 @@ opencode run "test" --model google/antigravity-claude-sonnet-4-6 --variant max
 ## 5. Clear/Restore Verification
 
 ### 5.1 Clear Config
-- [ ] Removes `provider.antigravity-manager`
+- [ ] Removes `provider.agy-acp`
 - [ ] Optional: clears legacy entries from `provider.google` and `provider.anthropic`
 - [ ] Preserves other providers
 
 ### 5.2 Restore Function
 | Backup Type | Expected Result |
 |-------------|-----------------|
-| New suffix (`.antigravity-manager.bak`) | Restores successfully |
+| New suffix (`.agy-acp.bak`) | Restores successfully |
 | Old suffix (`.antigravity.bak`) | Restores successfully (backward compatible) |
 | Both exist | Prefers new suffix |
 | None exists | Shows "No backup files found" error |
@@ -180,13 +180,13 @@ ls -la ~/.config/opencode/*.bak
   (including a query that returned no models) preserves the existing model list.
 - [ ] With an existing `opencode.jsonc` containing comments, trailing commas,
   Unicode instructions/paths, and another provider, sync and verify those values
-  survive. The original file must be preserved in the `.antigravity-manager.bak`
+  survive. The original file must be preserved in the `.agy-acp.bak`
   backup; subsequent syncs must not overwrite that backup.
 - [ ] With an invalid JSON/JSONC config, verify sync reports an error and leaves
   the original file unchanged.
 - [ ] Verify both desktop invocation and the authenticated web endpoint
   `POST /api/proxy/opencode/openai-sync`. In web/server deployments, the config is
-  written on the server running Antigravity Manager.
+  written on the server running Agy ACP.
 - [ ] Restart OpenCode, select an `apikey-fun/…` model, and send a short request.
 
 Automated backend coverage:
@@ -200,7 +200,7 @@ cargo test --lib opencode_sync
 
 - **OS**: 
 - **OpenCode Version**: 
-- **Antigravity Manager Version**: 
+- **Agy ACP Version**: 
 - **Test Date**: 
 - **Tester**: 
 

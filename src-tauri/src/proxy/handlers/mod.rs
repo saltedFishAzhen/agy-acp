@@ -6,6 +6,5 @@ pub mod claude;
 pub mod common;
 pub mod gemini;
 pub mod openai;
-pub mod quota;
 pub mod thinking; // 思考块会话结束/查询
 pub mod warmup; // 预热处理器

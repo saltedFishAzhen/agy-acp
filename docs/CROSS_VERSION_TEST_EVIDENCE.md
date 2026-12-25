@@ -1,6 +1,6 @@
 # 官方 Claude Desktop (macOS / darwin-arm64) 跨版本微创注入与修剪算法逆向实测证据报告
 
-> **本报告为 Antigravity Tools (Deep Compact) 针对官方 Claude 客户端在跨度数十个公开发布版本下的自动化实机逆向与等长 AST 微创注入验证白皮书。**
+> **本报告为 Agy ACP (Deep Compact) 针对官方 Claude 客户端在跨度数十个公开发布版本下的自动化实机逆向与等长 AST 微创注入验证白皮书。**
 > **实测版本数量**: **21 个**（覆盖从 2.1.110 到最新 2.1.287 的全周期版本）
 > **验证结论**: **21 / 21 全部 100% 通过验证**
 > **生成时间**: 2026-10-03
@@ -569,5 +569,5 @@ function yNt(e,n,r){let s=0,g=0;for(let h=n-1;h>=0;h--)if(s+=e[h],g++,s>=35000)b
 3. **安全隔离机制保障无损升级**：
    备份存放在 Bundle 外部隔离目录，既满足 Gatekeeper 密封性，又确保了无论何时用户都能 100% 一键回滚到原生未打补丁状态。
 
-*测试执行者: Antigravity-Manager Automated Test Harness*
+*测试执行者: Agy ACP Automated Test Harness*
 *测试用例: test_cross_version_deep_compact_matrix (21 samples)*

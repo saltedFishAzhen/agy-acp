@@ -216,9 +216,8 @@ fn scan_and_heal_dir(dir: &Path, changed: &mut bool) {
                 scan_and_heal_dir(&path, changed);
             } else if path.is_file() {
                 if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
-                    if file_name.to_lowercase().contains("antigravity")
-                        && file_name.to_lowercase().ends_with(".lnk")
-                    {
+                    let file_name = file_name.to_lowercase();
+                    if file_name.contains("agy acp") && file_name.ends_with(".lnk") {
                         if heal_single_shortcut(&path) {
                             *changed = true;
                         }

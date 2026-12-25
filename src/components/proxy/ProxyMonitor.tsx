@@ -5,32 +5,13 @@ import { useTranslation } from 'react-i18next';
 import { request as invoke } from '../../utils/request';
 import { useConfigStore } from '../../stores/useConfigStore';
 import { rebaseConfigDraft } from '../../services/configCoordinator';
-import { Trash2, Search, X, ChevronLeft, ChevronRight, RefreshCw, User, Clock, Settings, HardDrive, Database, Check, FileWarning } from 'lucide-react';
+import { Trash2, Search, X, ChevronLeft, ChevronRight, RefreshCw, Clock, Settings, HardDrive, Database, Check, FileWarning } from 'lucide-react';
 
 import { AppConfig, ExperimentalConfig } from '../../types/config';
 import { formatCompactNumber } from '../../utils/format';
-import { useAccountStore } from '../../stores/useAccountStore';
 import { isTauri } from '../../utils/env';
 import { RequestDetailModal } from './RequestDetailModal';
-import { QoSStatusBadge } from '../accounts/QoSStatusBadge';
 import { isProxySuccessStatus } from '../../utils/httpStatus';
-
-// 网关前置拦截哨兵：账号列展示高亮角标与全语言可读文案
-const GATE_SENTINEL_BADGES: Record<string, { i18nKey: string; badgeClass: string }> = {
-    'model not exist': {
-        i18nKey: 'monitor.gate_reasons.model_not_exist',
-        badgeClass: 'text-rose-600 bg-rose-50 dark:text-rose-300 dark:bg-rose-500/15',
-    },
-    'no available accounts': {
-        i18nKey: 'monitor.gate_reasons.no_available_accounts',
-        badgeClass: 'text-orange-600 bg-orange-50 dark:text-orange-300 dark:bg-orange-500/15',
-    },
-    'no quota accounts': {
-        i18nKey: 'monitor.gate_reasons.no_quota_accounts',
-        badgeClass: 'text-amber-600 bg-amber-50 dark:text-amber-300 dark:bg-amber-500/15',
-    },
-};
-
 
 interface ProxyRequestLog {
     id: string;
@@ -52,7 +33,6 @@ interface ProxyRequestLog {
     input_tokens?: number;
     output_tokens?: number;
     cached_tokens?: number;
-    account_email?: string;
     protocol?: string;  // "openai" | "anthropic" | "gemini"
 }
 
@@ -78,7 +58,6 @@ interface ColumnWidths {
     status: number;
     endpoint: number;
     model: number;
-    account: number;
     usage: number;
     duration: number;
     time: number;
@@ -88,7 +67,6 @@ const DEFAULT_COL_WIDTHS: ColumnWidths = {
     status: 64,
     endpoint: 164,
     model: 190,
-    account: 124,
     usage: 164,
     duration: 120,
     time: 102,
@@ -98,7 +76,6 @@ const MIN_COL_WIDTHS: Record<keyof ColumnWidths, number> = {
     status: 55,
     endpoint: 120,
     model: 140,
-    account: 100,
     usage: 160,
     duration: 95,
     time: 90,
@@ -170,23 +147,13 @@ const LogTable: React.FC<LogTableProps> = ({
     onLogClick,
     t
 }) => {
-    const { accounts } = useAccountStore();
-    const accountQosByEmail = useMemo(() => {
-        const map = new Map<string, 'suspicious' | 'jailed' | 'probing' | 'half_open'>();
-        accounts.forEach(acc => {
-            if (acc.email && acc.qos_status) {
-                map.set(acc.email.toLowerCase(), acc.qos_status);
-            }
-        });
-        return map;
-    }, [accounts]);
     const containerRef = useRef<HTMLDivElement>(null);
     const [containerWidth, setContainerWidth] = useState<number>(0);
     const isResizingRef = useRef(false);
 
     const [colWidths, setColWidths] = useState<ColumnWidths>(() => {
         try {
-            const saved = localStorage.getItem('proxy_log_col_widths_v8');
+            const saved = localStorage.getItem('proxy_log_col_widths_v9');
             if (saved) {
                 return { ...DEFAULT_COL_WIDTHS, ...JSON.parse(saved) };
             }
@@ -244,7 +211,7 @@ const LogTable: React.FC<LogTableProps> = ({
             setColWidths((prev) => {
                 const next = { ...prev, [colKey]: finalWidth };
                 try {
-                    localStorage.setItem('proxy_log_col_widths_v8', JSON.stringify(next));
+                    localStorage.setItem('proxy_log_col_widths_v9', JSON.stringify(next));
                 } catch {}
                 return next;
             });
@@ -262,7 +229,7 @@ const LogTable: React.FC<LogTableProps> = ({
         setColWidths((prev) => {
             const next = { ...prev, [colKey]: DEFAULT_COL_WIDTHS[colKey] };
             try {
-                localStorage.setItem('proxy_log_col_widths_v8', JSON.stringify(next));
+                localStorage.setItem('proxy_log_col_widths_v9', JSON.stringify(next));
             } catch {}
             return next;
         });
@@ -289,7 +256,6 @@ const LogTable: React.FC<LogTableProps> = ({
                     <col style={{ width: `${colWidths.status}px`, minWidth: `${MIN_COL_WIDTHS.status}px` }} />
                     <col style={{ width: `${colWidths.endpoint}px`, minWidth: `${MIN_COL_WIDTHS.endpoint}px` }} />
                     <col style={{ width: `${colWidths.model}px`, minWidth: `${MIN_COL_WIDTHS.model}px` }} />
-                    <col style={{ width: `${colWidths.account}px`, minWidth: `${MIN_COL_WIDTHS.account}px` }} />
                     <col style={{ width: `${colWidths.usage}px`, minWidth: `${MIN_COL_WIDTHS.usage}px` }} />
                     <col style={{ width: `${colWidths.duration}px`, minWidth: `${MIN_COL_WIDTHS.duration}px` }} />
                     <col style={{ width: `${colWidths.time}px`, minWidth: `${MIN_COL_WIDTHS.time}px` }} />
@@ -326,18 +292,6 @@ const LogTable: React.FC<LogTableProps> = ({
                             <div
                                 onMouseDown={(e) => handleResizeStart('model', e)}
                                 onDoubleClick={(e) => handleResetColumnWidth('model', e)}
-                                className="absolute right-0 top-0 bottom-0 w-2.5 cursor-col-resize flex items-center justify-end z-20 group/handle"
-                                title={t('monitor.table.resize_handle_tooltip', '拖拽调整宽度 / 双击恢复默认')}
-                            >
-                                <div className="w-[2px] h-full transition-colors group-hover/handle:bg-blue-500 active:bg-blue-600 bg-transparent" />
-                            </div>
-                        </th>
-                        {/* 4. 账号 */}
-                        <th style={{ width: `${colWidths.account}px`, maxWidth: `${colWidths.account}px` }} className="py-2.5 px-3 relative select-none overflow-hidden box-border">
-                            <div className="truncate font-semibold">{t('monitor.table.account', '服务账号')}</div>
-                            <div
-                                onMouseDown={(e) => handleResizeStart('account', e)}
-                                onDoubleClick={(e) => handleResetColumnWidth('account', e)}
                                 className="absolute right-0 top-0 bottom-0 w-2.5 cursor-col-resize flex items-center justify-end z-20 group/handle"
                                 title={t('monitor.table.resize_handle_tooltip', '拖拽调整宽度 / 双击恢复默认')}
                             >
@@ -484,38 +438,6 @@ const LogTable: React.FC<LogTableProps> = ({
                                      </div>
                                  </td>
 
-                                 {/* 4. 服务账号 */}
-                                 <td style={{ width: `${colWidths.account}px`, maxWidth: `${colWidths.account}px` }} className="py-2.5 px-3 align-middle overflow-hidden box-border">
-                                     <div className="flex items-center gap-1.5 min-w-0 max-w-full">
-                                         {(() => {
-                                             const account = log.account_email || '';
-                                             // 网关前置拦截哨兵：账号列直接亮出拒答原因（亮色/暗色都保持高对比度，多语言本地化展示）
-                                             const gateBadge = GATE_SENTINEL_BADGES[account];
-                                             if (gateBadge) {
-                                                 return (
-                                                     <span
-                                                         className={`inline-flex items-center font-sans font-semibold text-[11px] leading-none px-1.5 py-0.5 rounded whitespace-nowrap ${gateBadge.badgeClass}`}
-                                                         title={account}
-                                                     >
-                                                         {t(gateBadge.i18nKey, account)}
-                                                     </span>
-                                                 );
-                                             }
-                                             return (
-                                                 <span className="text-gray-700 dark:text-gray-300 font-sans text-xs truncate" title={account}>
-                                                     {account ? account.replace(/(.{3}).*(@.*)/, '$1***$2') : '-'}
-                                                 </span>
-                                             );
-                                         })()}
-                                         {log.account_email && accountQosByEmail.get(log.account_email.toLowerCase()) && (
-                                             <QoSStatusBadge
-                                                 status={accountQosByEmail.get(log.account_email.toLowerCase())}
-                                                 size="xs"
-                                             />
-                                         )}
-                                     </div>
-                                 </td>
-
                                  {/* 5. Token 消耗 (入 / 出 / 缓) */}
                                  <td style={{ width: `${colWidths.usage}px`, maxWidth: `${colWidths.usage}px` }} className="text-right py-2.5 px-3 align-middle overflow-hidden box-border">
                                      {log.input_tokens != null || log.output_tokens != null ? (() => {
@@ -625,10 +547,8 @@ export const ProxyMonitor: React.FC<ProxyMonitorProps> = ({ className }) => {
     const [logs, setLogs] = useState<ProxyRequestLog[]>([]);
     const [stats, setStats] = useState<ProxyStats>({ total_requests: 0, success_count: 0, error_count: 0 });
     const [filter, setFilter] = useState('');
-    const [accountFilter, setAccountFilter] = useState('');
     // [FIX] 使用 ref 存储最新的筛选条件，避免 setInterval 闭包问题
     const filterRef = useRef(filter);
-    const accountFilterRef = useRef(accountFilter);
     const currentPageRef = useRef(1);
     const globalFilterInputRef = useRef<HTMLInputElement>(null);
     const [selectedLog, setSelectedLog] = useState<ProxyRequestLog | null>(null);
@@ -713,8 +633,6 @@ export const ProxyMonitor: React.FC<ProxyMonitorProps> = ({ className }) => {
     }, []);
 
 
-    const { accounts, fetchAccounts } = useAccountStore();
-
     // Pagination state
     const PAGE_SIZE_OPTIONS = [50, 100, 200, 500];
     const [pageSize, setPageSize] = useState(100);
@@ -723,20 +641,7 @@ export const ProxyMonitor: React.FC<ProxyMonitorProps> = ({ className }) => {
     const [loading, setLoading] = useState(false);
     const [loadingDetail, setLoadingDetail] = useState(false);
 
-    const uniqueAccounts = useMemo(() => {
-        const emailSet = new Set<string>();
-        logs.forEach(log => {
-            if (log.account_email) {
-                emailSet.add(log.account_email);
-            }
-        });
-        accounts.forEach(acc => {
-            emailSet.add(acc.email);
-        });
-        return Array.from(emailSet).sort();
-    }, [logs, accounts]);
-
-    const loadData = async (page = 1, searchFilter = filter, accountEmailFilter = accountFilter) => {
+    const loadData = async (page = 1, searchFilter = filter) => {
         if (loading) return;
         setLoading(true);
 
@@ -762,9 +667,7 @@ export const ProxyMonitor: React.FC<ProxyMonitorProps> = ({ className }) => {
 
             const errorsOnly = searchFilter === '__ERROR__';
             const baseFilter = errorsOnly ? '' : searchFilter;
-            const actualFilter = accountEmailFilter
-                ? (baseFilter ? `${baseFilter} ${accountEmailFilter}` : accountEmailFilter)
-                : baseFilter;
+            const actualFilter = baseFilter;
 
             // Get count with filter
             const count = await Promise.race([
@@ -800,7 +703,6 @@ export const ProxyMonitor: React.FC<ProxyMonitorProps> = ({ className }) => {
             ]) as ProxyStats;
 
             if (currentStats) setStats(currentStats);
-            fetchAccounts();
         } catch (e: any) {
             console.error("Failed to load proxy data", e);
             if (e.message === 'Request timeout') {
@@ -820,7 +722,7 @@ export const ProxyMonitor: React.FC<ProxyMonitorProps> = ({ className }) => {
         if (page >= 1 && page <= totalPages && page !== currentPage) {
             setCurrentPage(page);
             currentPageRef.current = page; // [FIX] 同步 ref
-            loadData(page, filter, accountFilter);
+            loadData(page, filter);
         }
     };
 
@@ -845,7 +747,7 @@ export const ProxyMonitor: React.FC<ProxyMonitorProps> = ({ className }) => {
             setAppConfig(prev =>
                 prev ? { ...prev, proxy: { ...prev.proxy, capture_health_logs: newState } } : prev
             );
-            loadData(1, filter, accountFilter);
+            loadData(1, filter);
         } catch (e) {
             console.error("Failed to toggle capture health logs", e);
         }
@@ -858,7 +760,6 @@ export const ProxyMonitor: React.FC<ProxyMonitorProps> = ({ className }) => {
     useEffect(() => {
         isMountedRef.current = true;
         loadData();
-        fetchAccounts();
 
         let unlistenFn: (() => void) | null = null;
         let updateTimeout: number | null = null;
@@ -912,12 +813,11 @@ export const ProxyMonitor: React.FC<ProxyMonitorProps> = ({ className }) => {
                             return merged.slice(0, 100);
                         });
 
-                        // Fetch stats, total count and latest account QoS states from backend
+                        // Fetch stats and total count from backend
                         try {
                             const [currentStats, count] = await Promise.all([
                                 invoke<ProxyStats>('get_proxy_stats'),
-                                invoke<number>('get_proxy_logs_count_filtered', { filter: '', errorsOnly: false }),
-                                fetchAccounts()
+                                invoke<number>('get_proxy_logs_count_filtered', { filter: '', errorsOnly: false })
                             ]);
                             if (isMountedRef.current) {
                                 if (currentStats) setStats(currentStats);
@@ -941,7 +841,7 @@ export const ProxyMonitor: React.FC<ProxyMonitorProps> = ({ className }) => {
             pollInterval = window.setInterval(() => {
                 if (isMountedRef.current && !loading) {
                     // [FIX] 使用 ref.current 获取最新的筛选条件
-                    loadData(currentPageRef.current, filterRef.current, accountFilterRef.current);
+                    loadData(currentPageRef.current, filterRef.current);
                 }
             }, 10000);
         }
@@ -958,36 +858,29 @@ export const ProxyMonitor: React.FC<ProxyMonitorProps> = ({ className }) => {
     // Reload when pageSize changes
     useEffect(() => {
         setCurrentPage(1);
-        loadData(1, filter, accountFilter);
+        loadData(1, filter);
     }, [pageSize]);
 
     // Reload when filter changes (search based on all logs)
     useEffect(() => {
         setCurrentPage(1);
-        loadData(1, filter, accountFilter);
+        loadData(1, filter);
         // [FIX] 同步 ref 值，供 setInterval 使用
         filterRef.current = filter;
-        accountFilterRef.current = accountFilter;
         currentPageRef.current = 1;
-    }, [filter, accountFilter]);
+    }, [filter]);
 
     // Logs are already filtered and sorted by backend
-    // Apply account filter and noise filter on frontend (与后端 should_skip_request_log 语义保持一致)
+    // Apply noise filter on frontend (与后端 should_skip_request_log 语义保持一致)
     const filteredLogs = useMemo(() => {
-        let result = logs;
-        if (!captureHealthLogs) {
-            result = result.filter(log => {
-                const isGetSuccess = log.method?.toUpperCase() === 'GET'
-                    && typeof log.status === 'number'
-                    && log.status >= 200 && log.status < 300;
-                return !isGetSuccess;
-            });
-        }
-        if (accountFilter) {
-            result = result.filter(log => log.account_email === accountFilter);
-        }
-        return result;
-    }, [logs, accountFilter, captureHealthLogs]);
+        if (captureHealthLogs) return logs;
+        return logs.filter(log => {
+            const isGetSuccess = log.method?.toUpperCase() === 'GET'
+                && typeof log.status === 'number'
+                && log.status >= 200 && log.status < 300;
+            return !isGetSuccess;
+        });
+    }, [logs, captureHealthLogs]);
 
     const quickFilters = [
         { label: t('monitor.filters.all'), value: '' },
@@ -1059,14 +952,14 @@ export const ProxyMonitor: React.FC<ProxyMonitorProps> = ({ className }) => {
         setAppConfig(updatedConfig);
     };
 
-    const updateExperimentalField = (field: 'payload_storage_mode' | 'request_type_mode' | 'auto_ban_probe_on_quota' | 'thinking_retention_days', value: any) => {
+    const updateExperimentalField = (field: 'payload_storage_mode', value: 'simple' | 'full') => {
         if (!appConfig) return;
         const currentExp: ExperimentalConfig = appConfig.proxy?.experimental || {
             enable_usage_scaling: true,
         };
         const updatedExp: ExperimentalConfig = {
             ...currentExp,
-            [field]: field === 'thinking_retention_days' ? Math.max(1, parseInt(value) || 15) : value,
+            [field]: value,
         };
         const updatedConfig: AppConfig = {
             ...appConfig,
@@ -1133,23 +1026,6 @@ export const ProxyMonitor: React.FC<ProxyMonitorProps> = ({ className }) => {
                         />
                     </div>
 
-                    <div className="relative">
-                        <User className="absolute left-2.5 top-2 text-gray-400 z-10" size={14} />
-                        <select
-                            className="select select-sm select-bordered pl-8 text-xs min-w-[140px] max-w-[220px] bg-white dark:bg-base-200 border-gray-300 dark:border-base-300 text-gray-900 dark:text-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500/30"
-                            value={accountFilter}
-                            onChange={(e) => setAccountFilter(e.target.value)}
-                            title={t('monitor.filters.by_account')}
-                        >
-                            <option value="">{t('monitor.filters.all_accounts')}</option>
-                            {uniqueAccounts.map(email => (
-                                <option key={email} value={email} title={email}>
-                                    {email}
-                                </option>
-                            ))}
-                        </select>
-                    </div>
-
                     <div className="hidden lg:flex items-center gap-3 text-xs font-bold font-mono">
                         <span className="text-blue-600 dark:text-blue-400">
                             {formatCompactNumber(stats.total_requests)} <span className="font-sans font-semibold text-[11px] text-gray-500 dark:text-gray-400">{t('monitor.stats.total')}</span>
@@ -1209,9 +1085,9 @@ export const ProxyMonitor: React.FC<ProxyMonitorProps> = ({ className }) => {
                         <span className={`w-1.5 h-1.5 rounded-full ${captureHealthLogs ? 'bg-white animate-pulse' : 'bg-gray-400 dark:bg-gray-500'}`} />
                         {t('monitor.filters.capture_health', { defaultValue: '捕获健康检查' })}
                     </button>
-                    {(filter || accountFilter) && (
+                    {filter && (
                         <button
-                            onClick={() => { setFilter(''); setAccountFilter(''); }}
+                            onClick={() => setFilter('')}
                             className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline ml-1"
                         >
                             {t('monitor.filters.reset')}
@@ -1321,7 +1197,7 @@ export const ProxyMonitor: React.FC<ProxyMonitorProps> = ({ className }) => {
                                             <select
                                                 className="select select-xs select-bordered bg-gray-50 dark:bg-base-200 border-gray-300 dark:border-base-300 text-gray-800 dark:text-white w-full text-xs"
                                                 value={appConfig.proxy.experimental?.payload_storage_mode || 'simple'}
-                                                onChange={(e) => updateExperimentalField('payload_storage_mode', e.target.value)}
+                                                onChange={(e) => updateExperimentalField('payload_storage_mode', e.target.value as 'simple' | 'full')}
                                             >
                                                 <option value="simple">{t('proxy.config.experimental.payload_mode_simple', { defaultValue: '简要模式 (推荐)' })}</option>
                                                 <option value="full">{t('proxy.config.experimental.payload_mode_full', { defaultValue: '完整原文 (排错)' })}</option>
@@ -1330,39 +1206,6 @@ export const ProxyMonitor: React.FC<ProxyMonitorProps> = ({ className }) => {
                                     </div>
                                     <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-tight">
                                         {t('proxy.config.experimental.payload_storage_mode_desc', { defaultValue: '简要模式避免工具参数与图片撑爆日志库；排错时可切完整模式。' })}
-                                    </p>
-                                </div>
-                                <div>
-                                    <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
-                                        {t('proxy.config.experimental.request_type_mode_label', { defaultValue: '非联网请求 requestType' })}
-                                    </label>
-                                    <select
-                                        className="select select-xs select-bordered bg-gray-50 dark:bg-base-200 border-gray-300 dark:border-base-300 text-gray-800 dark:text-white w-full text-xs"
-                                        value={appConfig.proxy.experimental?.request_type_mode || 'agent'}
-                                        onChange={(e) => updateExperimentalField('request_type_mode', e.target.value)}
-                                    >
-                                        <option value="agent">{t('proxy.config.experimental.request_type_agent', { defaultValue: 'agent (默认，4× 配额计费)' })}</option>
-                                        <option value="standard">{t('proxy.config.experimental.request_type_standard', { defaultValue: 'standard (1× 配额计费)' })}</option>
-                                        <option value="none">{t('proxy.config.experimental.request_type_none', { defaultValue: 'none (1× 配额计费)' })}</option>
-                                    </select>
-                                    <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-tight mt-1">
-                                        {t('proxy.config.experimental.request_type_mode_desc', { defaultValue: 'CLI 1.5.17+ 对 custom-agent 请求按 4× 配额计费；切换 standard/none 可按 1× 计费。联网请求不受影响。' })}
-                                    </p>
-                                </div>
-                                <div className="pt-1 border-t border-gray-100 dark:border-base-200/70">
-                                    <label className="flex items-center justify-between gap-2 cursor-pointer">
-                                        <span className="text-xs font-medium text-gray-600 dark:text-gray-300">
-                                            {t('proxy.config.experimental.auto_ban_probe_on_quota_label', { defaultValue: '查额度自动封禁探针' })}
-                                        </span>
-                                        <input
-                                            type="checkbox"
-                                            className="toggle toggle-xs toggle-primary"
-                                            checked={appConfig.proxy.experimental?.auto_ban_probe_on_quota ?? true}
-                                            onChange={(e) => updateExperimentalField('auto_ban_probe_on_quota', e.target.checked)}
-                                        />
-                                    </label>
-                                    <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-tight mt-1">
-                                        {t('proxy.config.experimental.auto_ban_probe_on_quota_desc', { defaultValue: '开启时正常账号每 6 小时查额度自动探活一次；关闭后仅在手动探测或已封禁/403 账号复检时触发。' })}
                                     </p>
                                 </div>
                             </div>

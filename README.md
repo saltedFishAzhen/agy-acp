@@ -1,10 +1,10 @@
-# Antigravity Tools
-> A local desktop manager and API gateway for Antigravity accounts.
+# Agy ACP
+> A local AI API gateway and desktop manager powered by the official `agy acp` CLI.
 
 <div align="center">
-  <img src="public/icon.png" width="100" height="100" alt="Antigravity Tools Logo">
-  <h3>Antigravity Tools</h3>
-  <p>Manage accounts, route requests, and connect AI clients through one local gateway.</p>
+  <img src="public/icon.png" width="100" height="100" alt="Agy ACP Logo">
+  <h3>Agy ACP</h3>
+  <p>Drive the official Antigravity CLI (ACP) and serve AI clients through one local gateway.</p>
 
   <p>
     <a href="https://github.com/saltedFishAzhen/agy-acp/releases">
@@ -35,9 +35,9 @@
 
 ---
 
-Antigravity Tools is a desktop app for managing Antigravity accounts and a local gateway for AI clients. It brings account status, quota-aware routing, protocol compatibility, and request monitoring into one place. Run it on your desktop, or use its headless deployment options on a server.
+Agy ACP is a local AI gateway and desktop app powered by the official Antigravity CLI (`agy acp`). The gateway drives an authenticated `agy` subprocess over ACP so OpenAI-, Anthropic-, and Gemini-compatible clients can use your Antigravity subscription through standard APIs. Upstream status, the available model catalog, protocol compatibility, access control, and request monitoring live in one interface, on your desktop or on a headless server.
 
-Use an existing account pool with compatible OpenAI, Anthropic, Gemini, and agent clients. The gateway translates supported client requests into the upstream Antigravity/Gemini format and applies shared routing and safety rules before sending them upstream.
+At the protocol boundary, adapters normalize OpenAI, Anthropic, and Gemini requests. A shared pipeline handles model mapping, thinking budgets, prompt processing, and safety rules before forwarding work to `agy acp`.
 
 > Modified from [lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager) by Ctrler and [contributors](CHANGELOG_EN.md). This fork adds an [ACP upstream mode](docs/acp_upstream.md) that uses the official `agy acp`. Licensed under the same [CC BY-NC-SA 4.0](LICENSE).
 
@@ -47,11 +47,11 @@ Use an existing account pool with compatible OpenAI, Anthropic, Gemini, and agen
 
 | Area | What you can do |
 | :--- | :--- |
-| **Accounts** | Add accounts with OAuth, import account data, inspect quota and status, organize the pool, and switch the active client account. |
+| **ACP Upstream** | Drive the official `agy acp` subprocess, inspect login state, agy version, and available models, and copy the login command in one click. |
 | **Gateway** | Expose local OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini-compatible API routes for supported clients. |
-| **Routing** | Map client model names, select eligible accounts, and configure account priorities and proxy-pool behavior. |
-| **Operations** | View request logs and usage statistics, inspect gateway health, and configure access controls. |
-| **Deployment** | Run the desktop app or deploy the gateway in Docker, headless Linux/Windows environments, and Android Termux. |
+| **Models & Pipeline** | Custom and wildcard model mappings, thinking budget/level conversion, multimodal inputs, prompt handling, and global system prompts. |
+| **Operations** | View request logs, Token usage statistics and trends, inspect upstream health, and manage user tokens and access control. |
+| **Deployment** | Run the desktop app or deploy the gateway in Docker and headless Linux/Windows environments. |
 
 The gateway uses protocol adapters at the boundary and a shared request pipeline for routing, prompt handling, and upstream calls. Compatibility depends on the endpoint and feature; see the [API reference](docs/API_REFERENCE.md) and integration examples before choosing a client.
 
@@ -59,11 +59,7 @@ The gateway uses protocol adapters at the boundary and a shared request pipeline
 
 ### Dashboard
 
-![Antigravity Tools dashboard showing account health and quota overview](docs/images/readme/dashboard-en.jpg)
-
-### Account management
-
-![Antigravity Tools account management page with an empty account pool](docs/images/readme/accounts-en.jpg)
+![Agy ACP dashboard showing upstream status and gateway overview](docs/images/readme/dashboard-en.jpg)
 
 
 ### 💡 Usage Examples
@@ -71,7 +67,7 @@ The gateway uses protocol adapters at the boundary and a shared request pipeline
 | | |
 | :---: | :---: |
 | ![Claude Code Web Search - Structured source and citation display](docs/images/usage/claude-code-search.png) <br> Claude Code Web Search | ![Cherry Studio Deep Integration - Native echo of search citations and source links](docs/images/usage/cherry-studio-citations.png) <br> Cherry Studio Integration |
-| ![Imagen 3 Advanced Drawing - Perfect restoration of Prompt artistic conception and details](docs/images/usage/image-gen-nebula.png) <br> Imagen 3 Advanced Drawing | ![Kilo Code Integration - Multi-account high-speed rotation and model penetration](docs/images/usage/kilo-code-integration.png) <br> Kilo Code Integration |
+| ![Imagen 3 Advanced Drawing - Perfect restoration of Prompt artistic conception and details](docs/images/usage/image-gen-nebula.png) <br> Imagen 3 Advanced Drawing | ![Kilo Code Integration - Model passthrough and protocol adaptation](docs/images/usage/kilo-code-integration.png) <br> Kilo Code Integration |
 
 ## Architecture
 
@@ -79,8 +75,8 @@ The gateway uses protocol adapters at the boundary and a shared request pipeline
 graph TD
     Client([AI clients]) --> Adapters[OpenAI Responses / Chat, Anthropic, Gemini adapters]
     Adapters --> Pipeline[Shared request pipeline]
-    Pipeline --> Routing[Model and account routing]
-    Routing --> Upstream[Antigravity / Gemini upstream]
+    Pipeline --> Routing[Model Mapping & Request Routing]
+    Routing --> Upstream[Official agy acp Upstream]
     Upstream --> Pipeline
     Pipeline --> Adapters
     Adapters --> Client
@@ -116,7 +112,7 @@ If you have [Homebrew](https://brew.sh/) installed, you can also install via:
 brew tap saltedfishazhen/agy-acp https://github.com/saltedFishAzhen/agy-acp
 
 # 2. Install the app
-brew install --cask antigravity-tools
+brew install --cask agy-acp
 ```
 
 #### Arch Linux
@@ -130,7 +126,7 @@ curl -sSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/deploy/
 **Option 2: via Homebrew** (If you have [Linuxbrew](https://sh.brew.sh/) installed)
 ```bash
 brew tap saltedfishazhen/agy-acp https://github.com/saltedFishAzhen/agy-acp
-brew install --cask antigravity-tools
+brew install --cask agy-acp
 ```
 
 #### Other Linux Distributions
@@ -150,34 +146,54 @@ If you prefer running in a containerized environment, we provide a native Docker
 - **WEB_PASSWORD**: Optional. Used for Web UI login. Defaults to API_KEY if NOT set.
 
 ```bash
-docker run -d --name antigravity-manager \
+docker run -d --name agy-acp \
   -p 8045:8045 \
   -e API_KEY=sk-your-api-key \
   -e WEB_PASSWORD=your-login-password \
   -e ABV_MAX_BODY_SIZE=104857600 \
-  -v ~/.antigravity_tools:/root/.antigravity_tools \
+  -v ~/.agy_acp:/root/.agy_acp \
   ghcr.io/saltedfishazhen/agy-acp:latest
 
-# Forgot keys? Run `docker logs antigravity-manager` or `grep -E '"api_key"|"admin_password"' ~/.antigravity_tools/gui_config.json`
+# Forgot keys? Run `docker logs agy-acp` or `grep -E '"api_key"|"admin_password"' ~/.agy_acp/gui_config.json`
+```
+
+The image bundles the official `agy` CLI. Since the gateway's sole upstream is `agy acp`, complete a one-time Google login inside the container before calling the API:
+
+```bash
+# 1. Start the container (docker run -d ... above)
+# 2. Run the login command inside the container (default persistent gemini dir)
+docker exec -it agy-acp \
+  agy acp --login --gemini-dir /root/.agy_acp/acp/gemini
+
+# Open the printed URL in your local browser, paste the auth code (or full landing URL) back, then restart:
+docker restart agy-acp
+```
+
+Or use the dedicated ACP Compose file (log in first, then start; see the [ACP upstream guide](docs/acp_upstream.md) and [Docker guide](docker/README.md)):
+
+```bash
+docker compose -f docker/docker-compose.acp.yml run --rm --entrypoint agy \
+  agy-acp acp --login --gemini-dir /root/.agy_acp/acp/gemini
+docker compose -f docker/docker-compose.acp.yml up -d
 ```
 
 ### Option D: Android Termux Native Deployment (ARM64 Headless)
 For Android users and lightweight self-hosting (e.g. running alongside SillyTavern / Lumiverse as a local API gateway on phone), we provide native `aarch64-linux-android` (Bionic libc) headless binaries without requiring Debian PRoot or Docker:
 
 ```bash
-# One-line installer for Termux ($PREFIX/bin/antigravity-server)
+# One-line installer for Termux ($PREFIX/bin/agy-acp-server)
 curl -sSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-termux.sh | bash
 
 # Run mode 1: Standard server (allows browser access to Web UI for dashboard management)
-antigravity-server
+agy-acp-server
 
 # Run mode 2: Pure proxy mode (completely disables Web UI to save battery & eliminate LAN attack surface)
-antigravity-server --no-web
+agy-acp-server --no-web
 ```
 
 ### Option E: Linux / Windows Server Headless (Native, no GUI)
 
-For dedicated servers, each release publishes standalone headless archives containing the native `antigravity-server` binary plus the Web UI assets (`dist/`). One-line installers download and unpack them without installing the desktop GUI:
+For dedicated servers, each release publishes standalone headless archives containing the native `agy-acp-server` binary plus the Web UI assets (`dist/`). One-line installers download and unpack them without installing the desktop GUI:
 
 ```bash
 # Linux (x86_64 / aarch64 auto-detected)
@@ -195,7 +211,7 @@ irm https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/insta
 
 | Variable | Description | Default |
 |---|---|---|
-| `INSTALL_DIR` | **Installation directory** where `antigravity-server` and `dist/` are placed | `$HOME/.local/antigravity-server` |
+| `INSTALL_DIR` | **Installation directory** where `agy-acp-server` and `dist/` are placed | `$HOME/.local/agy-acp-server` |
 | `VERSION` | Release version to install (e.g. `5.0.4`, with or without `v`) | latest release |
 | `DRY_RUN` | Set to `1` to print actions without executing | `0` |
 | `REPO` | Source repository (override for forks) | `saltedFishAzhen/agy-acp` |
@@ -208,14 +224,14 @@ Example — custom install path and a specific version:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-headless.sh \
-  | INSTALL_DIR=/opt/antigravity-server VERSION=5.0.4 bash
+  | INSTALL_DIR=/opt/agy-acp-server VERSION=5.0.4 bash
 ```
 
 **Windows (`install-headless.ps1`)** — pass as PowerShell parameters:
 
 | Parameter | Description | Default |
 |---|---|---|
-| `-InstallDir` | **Installation directory** where `antigravity-server.exe` and `dist\` are placed | `$env:LOCALAPPDATA\AntigravityServer` |
+| `-InstallDir` | **Installation directory** where `agy-acp-server.exe` and `dist\` are placed | `$env:LOCALAPPDATA\AgyAcpServer` |
 | `-Version` | Release version to install (e.g. `5.0.4`) | latest release |
 | `-DryRun` | Print actions without executing | off |
 | `-Repo` | Source repository (override for forks) | `saltedFishAzhen/agy-acp` |
@@ -225,14 +241,14 @@ curl -fsSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/script
 The `irm ... | iex` pipe form cannot pass parameters. To specify a version or install path, invoke the script as a scriptblock:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-headless.ps1))) -InstallDir "$env:LOCALAPPDATA\AntigravityServer" -Version 5.0.4
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-headless.ps1))) -InstallDir "$env:LOCALAPPDATA\AgyAcpServer" -Version 5.0.4
 ```
 
 Both installers place the binary and `dist/` as siblings under the install directory. The layout is:
 
 ```
 <INSTALL_DIR>/
-  antigravity-server(.exe)
+  agy-acp-server(.exe)
   dist/
   VERSION
 ```
@@ -240,13 +256,20 @@ Both installers place the binary and `dist/` as siblings under the install direc
 Then start the server (headless mode binds `0.0.0.0:8045` by default — set `ABV_API_KEY` for production and `ABV_BIND_LOCAL_ONLY=1` for localhost-only):
 
 ```bash
-ABV_API_KEY='your-key' ./antigravity-server -p 8045
+# Prerequisite: install the official agy CLI
+# curl -fsSL https://antigravity.google/cli/install.sh | bash
+# 1. Log in to agy (uses default ~/.gemini, or pass an explicit --gemini-dir)
+agy acp --login
+# If using a custom dir, keep --gemini-dir / ABV_ACP_GEMINI_DIR identical for login and gateway runtime.
+
+# 2. Start the gateway (finds agy on PATH by default; override with ABV_AGY_PATH)
+ABV_API_KEY='your-key' ./agy-acp-server -p 8045
 ```
 
 > [!NOTE]
 > The headless binary links against GTK/WebKit. On Debian/Ubuntu install the runtime libs first:
 > `sudo apt-get install -y libgtk-3-0 libwebkit2gtk-4.1-0 libjavascriptcoregtk-4.1-0 libsoup-3.0-0 libgdk-pixbuf-2.0-0`
-> (verify with `ldd antigravity-server | grep 'not found'` — it should print nothing).
+> (verify with `ldd agy-acp-server | grep 'not found'` — it should print nothing).
 
 > [!NOTE]
 > These installers only download and unpack files; they do **not** register any system service. Use systemd / NSSM / Task Scheduler for process management.
@@ -266,7 +289,7 @@ ABV_API_KEY='your-key' ./antigravity-server -p 8045
 If you are upgrading from v4.0.1 or earlier, your installation won't have a `WEB_PASSWORD` set by default. You can add one using any of these methods:
 1.  **Web UI (Recommended)**: Log in using your existing `API_KEY`, go to the **API Proxy Settings** page, find the **Web UI Management Password** section below the API Key, set your new password, and save.
 2.  **Environment Variable (Docker)**: Stop the old container and start the new one with the added parameter `-e WEB_PASSWORD=your_new_password`. **Note: Environment variables have the highest priority and will override any changes in the UI.**
-3.  **Config File (Persistent)**: Directly edit `~/.antigravity_tools/gui_config.json` and add/modify `"admin_password": "your_new_password"` inside the `proxy` object.
+3.  **Config File (Persistent)**: Directly edit `~/.agy_acp/gui_config.json` and add/modify `"admin_password": "your_new_password"` inside the `proxy` object.
     - *Note: `WEB_PASSWORD` is the environment variable name, while `admin_password` is the JSON key in the config file.*
 
 > [!TIP]
@@ -285,7 +308,7 @@ docker compose up -d
 > **Access URL**: `http://localhost:8045` (Admin Console) | `http://localhost:8045/v1` (API Base)
 > **System Requirements**:
 > - **RAM**: **1GB** recommended (minimum 256MB).
-> - **Persistence**: Mount `/root/.antigravity_tools` to persist your data.
+> - **Persistence**: Mount `/root/.agy_acp` to keep the configuration and the agy login. If only the former directory `~/.antigravity_tools` exists, it is still used, so an old mount keeps working.
 > - **Architecture**: Supports x86_64 and ARM64.
 > **See**: [Docker Deployment Guide (docker)](./docker/README.md)
 
@@ -297,16 +320,16 @@ Due to macOS security gatekeeper, non-App Store apps might show this. You can fi
 
 1. **Terminal Command** (Recommended):
    ```bash
-   sudo xattr -rd com.apple.quarantine "/Applications/Antigravity Tools.app"
+   sudo xattr -rd com.apple.quarantine "/Applications/Agy ACP.app"
    ```
 2. **Homebrew Installation Advantage**:
-   When installing via Homebrew (`brew install --cask antigravity-tools`), quarantine attributes are automatically cleared upon installation for an out-of-the-box experience.
+   When installing via Homebrew (`brew install --cask agy-acp`), quarantine attributes are automatically cleared upon installation for an out-of-the-box experience.
 
 #### Linux window is black or empty?
 On niri, Hyprland, Sway, and similar compositors, older builds forced `GDK_BACKEND=x11` whenever `DISPLAY` was set, and WebKit then drew a black window. Update to a build that includes this fix, or launch once with:
 
 ```bash
-env WEBKIT_DISABLE_DMABUF_RENDERER=1 ANTIGRAVITY_FORCE_WAYLAND=1 antigravity-tools
+env WEBKIT_DISABLE_DMABUF_RENDERER=1 ANTIGRAVITY_FORCE_WAYLAND=1 agy-acp
 ```
 
 - `ANTIGRAVITY_FORCE_WAYLAND=1`: keep native Wayland (do not force X11)
@@ -317,44 +340,24 @@ env WEBKIT_DISABLE_DMABUF_RENDERER=1 ANTIGRAVITY_FORCE_WAYLAND=1 antigravity-too
 
 ## Quick Integration Examples
 
-### 🔐 OAuth Authorization Flow (Add Account)
-1. Go to `Accounts` → `Add Account` → `OAuth`.
-2. The dialog pre-generates an authorization URL before you click any button. Click the URL to copy it to the system clipboard, then open it in the browser you prefer and complete authorization.
-3. After consent, the browser opens a local callback page and shows “✅ Authorized successfully!”.
-4. The app automatically continues the flow and saves the account; if it doesn’t, click “I already authorized, continue” to finish manually.
-
-> Note: the auth URL contains a one-time local callback port. Always use the latest URL shown in the dialog. If the app isn’t running or the dialog is closed during auth, the browser may show `localhost refused connection`.
-
-### 🌐 Proxy Pool: One Static IP per Account
-
-Accounts that share one exit IP, or log in from datacenter IPs, are easier to link together and flag. Antigravity Tools can pin every account to its own proxy in **Settings → Proxy Settings → Proxy Pool**.
-
-1. **Get one proxy per account.** Recommended partner: [ProxyLane](https://proxylane.dev/go/ag-docs) (promo code `ANTIGRAVITY20`, 20% off).
-   - **Static residential (ISP) IP**: the same home IP for the whole rental term, best for long-lived accounts. One IP per account, from $4.90/month, unlimited traffic.
-   - **Rotating residential**: paid per GB; give each account its own sticky session (up to 72 h, a replacement IP stays in the same city).
-2. **Import.** Click **Import** and paste one proxy per line. Supported formats:
-
-   ```text
-   socks5://user:pass@203.0.113.10:1080
-   http://user:pass@203.0.113.11:8080
-   https://user:pass@203.0.113.13:8443
-   203.0.113.12:8080:user:pass
+### 🔐 Upstream Login (`agy acp --login`)
+The gateway calls Antigravity through the official `agy acp` subprocess. Upstream login is handled entirely by agy itself:
+1. Install the official agy CLI (Linux/macOS: `curl -fsSL https://antigravity.google/cli/install.sh | bash`; Windows PowerShell: `irm https://antigravity.google/cli/install.ps1 | iex`).
+2. Run the login command in the same environment where the gateway runs (if `ABV_ACP_GEMINI_DIR` or a custom config dir is set, `--gemini-dir` must match it exactly):
+   ```bash
+   agy acp --login
+   # Custom directory example:
+   # agy acp --login --gemini-dir "/path/to/acp/gemini"
    ```
+3. Open the Google authorization URL printed in the terminal, complete authorization, and paste the auth code (or full landing URL) back into the terminal. The command exits on completion.
+4. Restart the proxy service (or restart the container) and verify the ACP upstream status card shows running and logged in.
 
-   Explicit `http://`, `https://`, `socks5://` and `socks5h://` URLs keep their scheme. Scheme-less entries use the protocol selected in the import dialog (HTTP by default). For self-signed TLS certificates, enable **Skip TLS certificate verification** in the proxy editor; this also disables certificate checks for destination sites reached through that proxy. A rotating residential session per account looks like:
-
-   ```text
-   http://USER_c_US_city_Chicago_s_acc01_ttl_72h:PASS@us.gw.proxylane.dev:10000
-   http://USER_c_US_city_Chicago_s_acc02_ttl_72h:PASS@us.gw.proxylane.dev:10000
-   ```
-
-3. **One IP, one account.** Edit each proxy and set **Max Accounts** to `1`, then open **Bindings** (🔗) and bind each account to its proxy. Bindings are saved in `proxy_pool.account_bindings` and survive restarts.
-4. **Enable and test.** Turn on the Proxy Pool switch and click **Test All**; healthy proxies show their latency.
+> Tip: On headless Linux hosts or containers, set `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` to store credentials in a file instead of a desktop keyring. See the [ACP upstream guide](docs/acp_upstream.md) for details.
 
 ### How to use with JeikCode? (Recommended)
-[JeikCode](https://github.com/jeikl/JeikCode) is a modern terminal AI Coding Agent crafted by the core maintainer of this project, featuring native deep integration with Antigravity-Manager, delivering **95%+ KV-Cache hit rate** and seamless reasoning level control.
+[JeikCode](https://github.com/jeikl/JeikCode) is a modern terminal AI Coding Agent crafted by the core maintainer of this project, featuring native deep integration with Agy ACP, delivering **95%+ KV-Cache hit rate** and seamless reasoning level control.
 1. **One-Click Sync via GUI (Recommended)**:
-   - Launch Antigravity-Manager and ensure the **API Proxy** service is running.
+   - Launch Agy ACP and ensure the **API Proxy** service is running.
    - Switch to the **`>_ Agent Tools One-Click Configuration`** tab.
    - Locate the **JeikCode** card, choose your desired default model (e.g. `gemini-3.8-flash-high`), and click **`🔄 Sync Now`**.
    - Simply run `jeikcode` in your terminal for the TUI, **and type `/webui` to instantly launch the modern WebUI in your browser for a richer visual coding experience out of the box!**
@@ -381,39 +384,17 @@ export ANTHROPIC_BASE_URL="http://127.0.0.1:8045"
 claude
 ```
 
-### Native CLI Account Switcher (`at` / `antigravity-tools`)
-Antigravity includes a lightweight native CLI suite designed for terminal developers. It enables instant system Keychain credential rotation and seamless session continuation with `agy`:
-
-```bash
-# 1. List all accounts with status and active indicators (👉)
-at list
-
-# 2. Inspect currently active accounts across agy CLI (Keychain) and IDE
-at current
-
-# 3. Switch account (supports 1-based index, email, prefix, or alias)
-at switch 2                      # Switch to account #2
-at switch work@gmail.com         # Switch by email
-at switch work                   # Switch by email prefix
-at switch "WorkAccount"          # Switch by account name
-at switch                        # Auto round-robin to next normal account
-
-# 4. Switch and automatically resume agy session
-at switch 2 -c                   # -c is short for --continue
-```
-
 ### How to use with OpenCode?
 1. Go to **API Proxy** → **External Providers** → click the **OpenCode Sync** card.
 2. Click **Sync** to generate `~/.config/opencode/opencode.json`:
-    - Creates a dedicated provider `antigravity-manager` (does not overwrite google/anthropic providers)
-    - Optional: Check **Sync accounts** to export `antigravity-accounts.json` (plugin-compatible v3 format) for the OpenCode plugin
+    - Creates a dedicated provider `agy-acp` (does not overwrite google/anthropic providers)
 3. Click **Clear Config** to remove Manager configuration and clean up legacy entries; click **Restore** to revert from backup.
 4. On Windows, the path is `C:\Users\<User>\.config\opencode\` (same `~/.config/opencode` rule).
 
 **Quick verification commands:**
 ```bash
-# Test antigravity-manager provider (supports --variant)
-opencode run "test" --model antigravity-manager/claude-sonnet-4-5-thinking --variant high
+# Test agy-acp provider (supports --variant)
+opencode run "test" --model agy-acp/claude-sonnet-4-5-thinking --variant high
 
 # If opencode-antigravity-auth is installed, verify google provider still works independently
 opencode run "test" --model google/antigravity-claude-sonnet-4-5-thinking --variant max
@@ -635,7 +616,7 @@ This project has referenced or learned from the ideas or code of the following e
 </details>
 
 *   **License**: **CC BY-NC-SA 4.0**. Strictly for non-commercial use.
-*   **Security**: All account data is encrypted and stored locally in a SQLite database. Data never leaves your device unless sync is enabled.
+*   **Security**: Login credentials are created and kept by the official `agy` CLI inside the local data directory (`~/.agy_acp/acp/gemini`). Requests are sent to Google by that CLI.
 
 ---
 

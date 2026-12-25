@@ -115,7 +115,7 @@ jobs:
         timeout-minutes: 5
         run: |
           cd src-tauri
-          cargo test --lib -- --test-threads=1 models::official_model::tests models::account::tests modules::config::tests modules::integration::tests proxy::config::tests proxy::middleware::auth::tests proxy::common::model_mapping::tests proxy::common::model_gate::tests proxy::mappers::common_utils::tests proxy::mappers::prompt_sanitizer::tests proxy::upstream::client::prompt_rewrite_tests proxy::pipeline::policy::tests::test_validation_challenge_requires_structured_403_reason proxy::token_manager::tests::test_gateway_validation_block_keeps_account_when_error_is_html proxy::tests::quota_protection proxy::tests::ultra_priority_tests utils::fs::tests utils::crypto::tests
+          cargo test --lib -- --test-threads=1 models::official_model::tests models::model_access modules::config::tests proxy::config::tests proxy::middleware::auth::tests proxy::common::model_mapping::tests proxy::common::model_gate::tests proxy::mappers::common_utils::tests proxy::mappers::prompt_sanitizer::tests proxy::upstream::client::tests proxy::pipeline::prompt_rewrite_tests proxy::pipeline::policy::tests proxy::tests::review_regressions proxy::text_scheduler proxy::acp utils::fs::tests utils::crypto::tests
 
       - name: Run ThinkingStore regressions
         timeout-minutes: 5
@@ -127,13 +127,6 @@ jobs:
         timeout-minutes: 3
         working-directory: src-tauri
         run: cargo test --lib proxy::cli_sync::tests::detects_codex_in_npm_prefix_outside_path -- --test-threads=1
-
-      - name: Run proxy TLS regressions
-        timeout-minutes: 15
-        run: |
-          cd src-tauri
-          cargo test --lib proxy::proxy_pool::tests -- --test-threads=1
-          cargo test --test proxy_pool_tls -- --test-threads=1
 
       - name: Run ACP upstream regressions (Linux)
         if: startsWith(matrix.platform, 'ubuntu')
@@ -156,10 +149,7 @@ jobs:
         run: |
           git fetch --no-tags --depth=50 origin "${GITHUB_BASE_REF}" || true
           CHANGED_OS_FILES=$(git diff --name-only "origin/${GITHUB_BASE_REF}...HEAD" -- \
-            src-tauri/src/modules/integration.rs \
-            src-tauri/src/modules/process.rs \
             src-tauri/src/modules/tray.rs \
-            src-tauri/src/modules/db.rs \
             src-tauri/src/commands/autostart.rs \
             src-tauri/src/linux_graphics.rs \
             src-tauri/src/linux_display_guard.rs 2>/dev/null || true)
@@ -276,18 +266,18 @@ jobs:
       - name: Build Android ARM64 headless server binary
         run: |
           cd src-tauri
-          cargo ndk -t arm64-v8a build --release --bin antigravity-server
+          cargo ndk -t arm64-v8a build --release --bin agy-acp-server
 
       - name: Package Android ARM64 artifact
         run: |
           mkdir -p dist-android
-          cp src-tauri/target/aarch64-linux-android/release/antigravity-server dist-android/
+          cp src-tauri/target/aarch64-linux-android/release/agy-acp-server dist-android/
           cp -r dist dist-android/dist
-          tar -czvf antigravity-server-android-arm64.tar.gz -C dist-android antigravity-server dist
+          tar -czvf agy-acp-server-android-arm64.tar.gz -C dist-android agy-acp-server dist
 
       - name: Upload Android ARM64 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: antigravity-server-android-arm64
-          path: antigravity-server-android-arm64.tar.gz
+          name: agy-acp-server-android-arm64
+          path: agy-acp-server-android-arm64.tar.gz
           if-no-files-found: error

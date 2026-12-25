@@ -3,7 +3,7 @@
 name: agy-acp
 
 services:
-  antigravity-manager:
+  agy-acp:
     build:
       context: ..
       dockerfile: docker/Dockerfile
@@ -20,12 +20,11 @@ services:
       - "127.0.0.1:${PORT:-8045}:8045"
     volumes:
       # 命名卷自动带项目名前缀，登录凭据和 agy 配置都持久化在卷内
-      - acp_data:/root/.antigravity_tools
+      - acp_data:/root/.agy_acp
     environment:
-      ABV_ACP_ENABLED: "1"
       ABV_AGY_PATH: ${ABV_AGY_PATH:-agy}
-      ABV_ACP_GEMINI_DIR: ${ABV_ACP_GEMINI_DIR:-/root/.antigravity_tools/acp/gemini}
-      ABV_DATA_DIR: /root/.antigravity_tools
+      ABV_ACP_GEMINI_DIR: ${ABV_ACP_GEMINI_DIR:-/root/.agy_acp/acp/gemini}
+      ABV_DATA_DIR: /root/.agy_acp
       API_KEY: "${API_KEY:?API_KEY must be set (export API_KEY=... or put it in .env)}"
       ABV_API_KEY: "${API_KEY:?API_KEY must be set (export API_KEY=... or put it in .env)}"
       WEB_PASSWORD: ${WEB_PASSWORD:-}

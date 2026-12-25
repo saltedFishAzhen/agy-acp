@@ -1,10 +1,7 @@
 //! User Token Database Module
 //! UserToken 数据库操作模块
 
-#![allow(dead_code)]
-// 用户令牌存储，部分接口留作后续扩展
-
-use crate::models::account::{ModelAccessMode, ModelAccessRule};
+use crate::models::model_access::{ModelAccessMode, ModelAccessRule};
 use chrono::{FixedOffset, Timelike, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -24,7 +21,6 @@ pub struct UserToken {
     pub max_ips: i32,                 // 0 = unlimited
     pub curfew_start: Option<String>, // "HH:MM" 宵禁开始时间
     pub curfew_end: Option<String>,   // "HH:MM" 宵禁结束时间
-    pub allowed_account_ids: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_access: Option<ModelAccessRule>,
     pub created_at: i64,
@@ -61,7 +57,7 @@ pub struct TokenUsageLog {
 
 /// 获取数据库路径
 pub fn get_db_path() -> Result<PathBuf, String> {
-    let mut path = crate::modules::account::get_data_dir()?;
+    let mut path = crate::modules::data_dir::get_data_dir()?;
     path.push("user_tokens.db");
     Ok(path)
 }
@@ -199,48 +195,7 @@ fn init_db_with_conn(conn: &Connection) -> Result<(), String> {
 }
 
 /// 规范化允许的账号 ID 列表：去除首尾空白、过滤空项、保序去重；空列表归约为 None（不限制）
-pub fn normalize_allowed_account_ids(ids: Option<Vec<String>>) -> Option<Vec<String>> {
-    let ids = ids?;
-    let mut seen = std::collections::HashSet::new();
-    let mut normalized = Vec::new();
-    for id in ids {
-        let trimmed = id.trim();
-        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
-            normalized.push(trimmed.to_string());
-        }
-    }
-    if normalized.is_empty() {
-        None
-    } else {
-        Some(normalized)
-    }
-}
-
 /// 从数据库 TEXT 字段解析允许的账号 ID 列表（fail-closed：畸形 JSON 视为空限制而非无限制）
-pub fn parse_allowed_account_ids(raw: Option<String>) -> Option<Vec<String>> {
-    let raw = raw?;
-    if raw.trim().is_empty() {
-        return None;
-    }
-    match serde_json::from_str::<Vec<String>>(&raw) {
-        Ok(ids) => Some(ids),
-        Err(e) => {
-            tracing::error!(
-                "Failed to parse allowed_account_ids JSON from DB (fail-closed to empty list): {}",
-                e
-            );
-            Some(Vec::new())
-        }
-    }
-}
-
-fn serialize_allowed_account_ids(ids: &Option<Vec<String>>) -> Result<Option<String>, String> {
-    ids.as_ref()
-        .map(serde_json::to_string)
-        .transpose()
-        .map_err(|e| format!("Failed to serialize allowed_account_ids: {}", e))
-}
-
 /// Normalize token-level model access rules (`mode == All` maps to `None`; patterns are trimmed and deduplicated case-insensitively).
 pub fn normalize_model_access(rule: Option<ModelAccessRule>) -> Option<ModelAccessRule> {
     let rule = rule?;
@@ -303,7 +258,6 @@ pub fn create_token(
     curfew_start: Option<String>,
     curfew_end: Option<String>,
     custom_expires_at: Option<i64>, // 自定义过期时间戳 (秒)
-    allowed_account_ids: Option<Vec<String>>,
     model_access: Option<ModelAccessRule>,
 ) -> Result<UserToken, String> {
     let conn = connect_db()?;
@@ -316,7 +270,6 @@ pub fn create_token(
         curfew_start,
         curfew_end,
         custom_expires_at,
-        allowed_account_ids,
         model_access,
     )
 }
@@ -331,14 +284,11 @@ fn create_token_with_conn(
     curfew_start: Option<String>,
     curfew_end: Option<String>,
     custom_expires_at: Option<i64>,
-    allowed_account_ids: Option<Vec<String>>,
     model_access: Option<ModelAccessRule>,
 ) -> Result<UserToken, String> {
     let id = Uuid::new_v4().to_string();
     let token = format!("sk-{}", Uuid::new_v4().to_string().replace("-", ""));
     let now = Utc::now().timestamp();
-    let normalized_allowed_accounts = normalize_allowed_account_ids(allowed_account_ids);
-    let serialized_allowed_accounts = serialize_allowed_account_ids(&normalized_allowed_accounts)?;
     let normalized_model_access = normalize_model_access(model_access);
     let serialized_model_access = serialize_model_access(&normalized_model_access)?;
 
@@ -376,7 +326,6 @@ fn create_token_with_conn(
         max_ips,
         curfew_start: curfew_start.clone(),
         curfew_end: curfew_end.clone(),
-        allowed_account_ids: normalized_allowed_accounts,
         model_access: normalized_model_access,
         created_at: now,
         updated_at: now,
@@ -388,9 +337,9 @@ fn create_token_with_conn(
     conn.execute(
         "INSERT INTO user_tokens (
             id, token, username, description, enabled, expires_type, expires_at, max_ips,
-            curfew_start, curfew_end, allowed_account_ids, model_access,
+            curfew_start, curfew_end, model_access,
             created_at, updated_at, total_requests, total_tokens_used
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             user_token.id,
             user_token.token,
@@ -402,7 +351,6 @@ fn create_token_with_conn(
             user_token.max_ips,
             user_token.curfew_start,
             user_token.curfew_end,
-            serialized_allowed_accounts,
             serialized_model_access,
             user_token.created_at,
             user_token.updated_at,
@@ -439,9 +387,6 @@ fn list_tokens_with_conn(conn: &Connection) -> Result<Vec<UserToken>, String> {
                 max_ips: row.get("max_ips").unwrap_or(0),
                 curfew_start: row.get("curfew_start").unwrap_or(None),
                 curfew_end: row.get("curfew_end").unwrap_or(None),
-                allowed_account_ids: parse_allowed_account_ids(
-                    row.get("allowed_account_ids").unwrap_or(None),
-                ),
                 model_access: parse_model_access(row.get("model_access").unwrap_or(None)),
                 created_at: row.get("created_at")?,
                 updated_at: row.get("updated_at")?,
@@ -484,9 +429,6 @@ fn get_token_by_id_with_conn(conn: &Connection, id: &str) -> Result<Option<UserT
                 max_ips: row.get("max_ips")?,
                 curfew_start: row.get("curfew_start").unwrap_or(None),
                 curfew_end: row.get("curfew_end").unwrap_or(None),
-                allowed_account_ids: parse_allowed_account_ids(
-                    row.get("allowed_account_ids").unwrap_or(None),
-                ),
                 model_access: parse_model_access(row.get("model_access").unwrap_or(None)),
                 created_at: row.get("created_at")?,
                 updated_at: row.get("updated_at")?,
@@ -528,9 +470,6 @@ fn get_token_by_value_with_conn(
                 max_ips: row.get("max_ips")?,
                 curfew_start: row.get("curfew_start").unwrap_or(None),
                 curfew_end: row.get("curfew_end").unwrap_or(None),
-                allowed_account_ids: parse_allowed_account_ids(
-                    row.get("allowed_account_ids").unwrap_or(None),
-                ),
                 model_access: parse_model_access(row.get("model_access").unwrap_or(None)),
                 created_at: row.get("created_at")?,
                 updated_at: row.get("updated_at")?,
@@ -555,7 +494,6 @@ pub fn update_token(
     max_ips: Option<i32>,
     curfew_start: Option<Option<String>>,
     curfew_end: Option<Option<String>>,
-    allowed_account_ids: Option<Option<Vec<String>>>,
     model_access: Option<Option<ModelAccessRule>>,
 ) -> Result<(), String> {
     let conn = connect_db()?;
@@ -568,7 +506,6 @@ pub fn update_token(
         max_ips,
         curfew_start,
         curfew_end,
-        allowed_account_ids,
         model_access,
     )
 }
@@ -583,7 +520,6 @@ fn update_token_with_conn(
     max_ips: Option<i32>,
     curfew_start: Option<Option<String>>,
     curfew_end: Option<Option<String>>,
-    allowed_account_ids: Option<Option<Vec<String>>>,
     model_access: Option<Option<ModelAccessRule>>,
 ) -> Result<(), String> {
     let now = Utc::now().timestamp();
@@ -625,14 +561,6 @@ fn update_token_with_conn(
     if let Some(end) = curfew_end {
         query.push_str(&format!(", curfew_end = ?{}", param_idx));
         params_vec.push(Box::new(end));
-        param_idx += 1;
-    }
-
-    if let Some(maybe_allowed) = allowed_account_ids {
-        let normalized = normalize_allowed_account_ids(maybe_allowed);
-        let serialized = serialize_allowed_account_ids(&normalized)?;
-        query.push_str(&format!(", allowed_account_ids = ?{}", param_idx));
-        params_vec.push(Box::new(serialized));
         param_idx += 1;
     }
 
@@ -1274,7 +1202,6 @@ mod tests {
             None,
             None,
             None,
-            None,
         );
         assert!(token_res.is_ok());
 
@@ -1300,7 +1227,6 @@ mod tests {
             None,
             None,
             None,
-            None,
         );
         assert!(token_res.is_ok());
         let token = token_res.unwrap();
@@ -1322,7 +1248,6 @@ mod tests {
             "month".to_string(),
             Some("Stats token".to_string()),
             0,
-            None,
             None,
             None,
             None,
@@ -1356,156 +1281,6 @@ mod tests {
     }
 
     #[test]
-    fn test_allowed_account_ids_create_update_and_clear() {
-        let conn = Connection::open_in_memory().unwrap();
-        init_db_with_conn(&conn).unwrap();
-
-        // 1. Create unlimited token
-        let unlimited = create_token_with_conn(
-            &conn,
-            "unlimited_user".to_string(),
-            "never".to_string(),
-            None,
-            0,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(unlimited.allowed_account_ids, None);
-
-        // 2. Create restricted token (with whitespace, empties, and duplicates)
-        let restricted = create_token_with_conn(
-            &conn,
-            "restricted_user".to_string(),
-            "never".to_string(),
-            None,
-            0,
-            None,
-            None,
-            None,
-            Some(vec![
-                " acc-1 ".to_string(),
-                "".to_string(),
-                "acc-2".to_string(),
-                "acc-1".to_string(),
-                "   ".to_string(),
-            ]),
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            restricted.allowed_account_ids,
-            Some(vec!["acc-1".to_string(), "acc-2".to_string()])
-        );
-
-        let fetched = get_token_by_value_with_conn(&conn, &restricted.token)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            fetched.allowed_account_ids,
-            Some(vec!["acc-1".to_string(), "acc-2".to_string()])
-        );
-
-        // 3. Update with None (omit) -> no change
-        update_token_with_conn(
-            &conn,
-            &restricted.id,
-            None,
-            Some("updated desc".to_string()),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        let after_omit = get_token_by_id_with_conn(&conn, &restricted.id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            after_omit.allowed_account_ids,
-            Some(vec!["acc-1".to_string(), "acc-2".to_string()])
-        );
-
-        // 4. Update with Some(Some(vec!["acc-3"])) -> replace
-        update_token_with_conn(
-            &conn,
-            &restricted.id,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(Some(vec![" acc-3 ".to_string()])),
-            None,
-        )
-        .unwrap();
-        let after_replace = get_token_by_id_with_conn(&conn, &restricted.id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            after_replace.allowed_account_ids,
-            Some(vec!["acc-3".to_string()])
-        );
-
-        // 5. Update with Some(None) -> clear restriction
-        update_token_with_conn(
-            &conn,
-            &restricted.id,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(None),
-            None,
-        )
-        .unwrap();
-        let after_clear_null = get_token_by_id_with_conn(&conn, &restricted.id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(after_clear_null.allowed_account_ids, None);
-
-        // 6. Set again, then clear via Some(Some(vec![]))
-        update_token_with_conn(
-            &conn,
-            &restricted.id,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(Some(vec!["acc-4".to_string()])),
-            None,
-        )
-        .unwrap();
-        update_token_with_conn(
-            &conn,
-            &restricted.id,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(Some(vec![])),
-            None,
-        )
-        .unwrap();
-        let after_clear_empty = get_token_by_id_with_conn(&conn, &restricted.id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(after_clear_empty.allowed_account_ids, None);
-    }
-
-    #[test]
     fn test_user_token_model_access_create_update_and_clear() {
         let conn = Connection::open_in_memory().unwrap();
         init_db_with_conn(&conn).unwrap();
@@ -1525,7 +1300,6 @@ mod tests {
             "never".to_string(),
             None,
             0,
-            None,
             None,
             None,
             None,
@@ -1560,7 +1334,6 @@ mod tests {
             None,
             None,
             None,
-            None,
             Some(Some(deny_rule.clone())),
         )
         .unwrap();
@@ -1573,7 +1346,6 @@ mod tests {
         update_token_with_conn(
             &conn,
             &created.id,
-            None,
             None,
             None,
             None,
@@ -1595,7 +1367,7 @@ mod tests {
     }
 
     #[test]
-    fn test_legacy_db_migration_adds_allowed_account_ids_column() {
+    fn test_legacy_db_migration_adds_scope_columns() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute(
             "CREATE TABLE user_tokens (
@@ -1630,35 +1402,11 @@ mod tests {
         let fetched = get_token_by_id_with_conn(&conn, "legacy-1")
             .unwrap()
             .unwrap();
-        assert_eq!(fetched.allowed_account_ids, None);
+        assert_eq!(fetched.model_access, None);
 
         let all = list_tokens_with_conn(&conn).unwrap();
         assert_eq!(all.len(), 1);
-        assert_eq!(all[0].allowed_account_ids, None);
-    }
-
-    #[test]
-    fn test_parse_allowed_account_ids_fail_closed() {
-        assert_eq!(parse_allowed_account_ids(None), None);
-        assert_eq!(parse_allowed_account_ids(Some("".to_string())), None);
-        assert_eq!(parse_allowed_account_ids(Some("   ".to_string())), None);
-        assert_eq!(
-            parse_allowed_account_ids(Some("[]".to_string())),
-            Some(vec![])
-        );
-        assert_eq!(
-            parse_allowed_account_ids(Some(r#"["acc-1","acc-2"]"#.to_string())),
-            Some(vec!["acc-1".to_string(), "acc-2".to_string()])
-        );
-        // Malformed JSON must fail-closed to Some(vec![]) rather than None
-        assert_eq!(
-            parse_allowed_account_ids(Some("{not-valid-json".to_string())),
-            Some(vec![])
-        );
-        assert_eq!(
-            parse_allowed_account_ids(Some("12345".to_string())),
-            Some(vec![])
-        );
+        assert_eq!(all[0].model_access, None);
     }
 
     #[test]
@@ -1666,7 +1414,7 @@ mod tests {
         let _config_lock = crate::proxy::config::TEST_CONFIG_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let _env_lock = crate::modules::account::SHARED_TEST_ENV_LOCK
+        let _env_lock = crate::modules::data_dir::SHARED_TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let prev = std::env::var("ABV_DATA_DIR").ok();
@@ -1701,7 +1449,6 @@ mod tests {
             "never".to_string(),
             None,
             0,
-            None,
             None,
             None,
             None,

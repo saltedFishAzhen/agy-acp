@@ -1,10 +1,9 @@
 use once_cell::sync::Lazy;
 use serde_json;
 use std::fs;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use super::account::get_data_dir;
+use super::data_dir::get_data_dir;
 use crate::models::AppConfig;
 
 /// Process-wide lock serializing read-modify-write updates to `gui_config.json`
@@ -22,43 +21,6 @@ pub async fn lock_config_publication() -> Result<tokio::sync::MutexGuard<'static
     )
     .await
     .map_err(|_| "Timed out waiting for configuration publication".to_string())
-}
-
-static CLI_SILENT_MODE_OVERRIDE: AtomicBool = AtomicBool::new(false);
-
-fn parse_bool_env_value(val: Option<&str>) -> bool {
-    val.map(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
-    .unwrap_or(false)
-}
-
-/// Enable silent mode for the current process (via `--silent-mode` CLI flag).
-pub fn set_cli_silent_mode_override(enabled: bool) {
-    CLI_SILENT_MODE_OVERRIDE.store(enabled, Ordering::Relaxed);
-}
-
-/// Returns true if silent mode is forced by `--silent-mode` or env vars (`ABV_SILENT_MODE` / `ANTIGRAVITY_SILENT_MODE`).
-pub fn is_runtime_silent_mode_override() -> bool {
-    CLI_SILENT_MODE_OVERRIDE.load(Ordering::Relaxed)
-        || parse_bool_env_value(std::env::var("ABV_SILENT_MODE").ok().as_deref())
-        || parse_bool_env_value(std::env::var("ANTIGRAVITY_SILENT_MODE").ok().as_deref())
-}
-
-/// Effective silent mode state given an already-loaded `AppConfig`.
-pub fn is_silent_mode_effective(config: &AppConfig) -> bool {
-    config.silent_mode || is_runtime_silent_mode_override()
-}
-
-/// Returns true if silent mode is active via runtime overrides or persisted `gui_config.json`.
-pub fn is_silent_mode_enabled() -> bool {
-    if is_runtime_silent_mode_override() {
-        return true;
-    }
-    load_app_config().map(|c| c.silent_mode).unwrap_or(false)
 }
 
 const CONFIG_FILE: &str = "gui_config.json";
@@ -359,27 +321,6 @@ pub fn parse_and_migrate_config(content: &str) -> Result<(AppConfig, bool), Stri
             }
         }
 
-        // Migrate legacy User-Agent in user_agent_override and saved_user_agent to >= 4.3.0
-        // to prevent upstream Google 404/429 model rejections
-        for ua_field in ["user_agent_override", "saved_user_agent"] {
-            if let Some(ua_val) = proxy.get(ua_field).and_then(|v| v.as_str()) {
-                let sanitized = crate::constants::sanitize_egress_user_agent(ua_val);
-                if sanitized != ua_val {
-                    tracing::info!(
-                        field = %ua_field,
-                        old = %ua_val,
-                        new = %sanitized,
-                        "Migrating legacy User-Agent config to supported stable floor"
-                    );
-                    proxy
-                        .as_object_mut()
-                        .unwrap()
-                        .insert(ua_field.to_string(), serde_json::Value::String(sanitized));
-                    modified = true;
-                }
-            }
-        }
-
         // [2026-10-29] 思考控制权已收敛为「网关 + 自适应」：
         // 旧配置中的 client（客户端直控）统一迁移回 gateway，避免 UI 显示已不存在的模式。
         if let Some(tb) = proxy
@@ -511,7 +452,7 @@ where
 
 /// Persist a generic full-`AppConfig` payload (from `save_config` / `POST /api/config`)
 /// while preserving fields owned exclusively by dedicated endpoints or backend config
-/// (`preferred_account_id`, `security_monitor`, `image_scheduler`, `proxy_pool.account_bindings`)
+/// (`security_monitor`, `image_scheduler`)
 /// from the latest on-disk `gui_config.json` so stale frontend snapshots cannot revert them.
 pub fn save_generic_app_config(mut incoming: AppConfig) -> Result<AppConfig, String> {
     let _guard = CONFIG_WRITE_LOCK
@@ -525,10 +466,8 @@ pub fn save_generic_app_config(mut incoming: AppConfig) -> Result<AppConfig, Str
         if incoming.config_revision == 0 || incoming.config_revision != disk.config_revision {
             return Err("CONFIG_CONFLICT: Configuration changed; reload before saving".into());
         }
-        incoming.proxy.preferred_account_id = disk.proxy.preferred_account_id;
         incoming.proxy.security_monitor = disk.proxy.security_monitor;
         incoming.proxy.image_scheduler = disk.proxy.image_scheduler;
-        incoming.proxy.proxy_pool.account_bindings = disk.proxy.proxy_pool.account_bindings;
     }
 
     save_app_config_unlocked(&mut incoming)?;
@@ -547,11 +486,11 @@ pub(crate) struct TestDataDirGuard {
 impl TestDataDirGuard {
     pub fn new(prefix: &str) -> Self {
         // Acquire TEST_CONFIG_LOCK before SHARED_TEST_ENV_LOCK (same order as commands::proxy::tests)
-        // so tests writing gui_config.json via ProxyPoolManager cannot race ABV_DATA_DIR.
+        // so tests writing gui_config.json cannot race ABV_DATA_DIR.
         let config_lock = crate::proxy::config::TEST_CONFIG_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let env_lock = crate::modules::account::SHARED_TEST_ENV_LOCK
+        let env_lock = crate::modules::data_dir::SHARED_TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let prev_env = std::env::var("ABV_DATA_DIR").ok();
@@ -655,45 +594,22 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_bool_env_value_and_effective_silent_mode() {
-        for truthy in ["1", "true", "TRUE", " yes ", "On"] {
-            assert!(parse_bool_env_value(Some(truthy)));
-        }
-        for falsy in ["", "0", "false", "no", "off", "random"] {
-            assert!(!parse_bool_env_value(Some(falsy)));
-        }
-        assert!(!parse_bool_env_value(None));
-
-        let mut cfg = AppConfig::new();
-        cfg.silent_mode = true;
-        assert!(is_silent_mode_effective(&cfg));
-    }
-
-    #[test]
     fn test_save_generic_app_config_preserves_dedicated_fields() {
         let _guard = TestDataDirGuard::new("preserve_dedicated");
 
         // 1. Seed disk with dedicated-endpoint-owned fields set to authoritative values
         let mut on_disk = AppConfig::new();
-        on_disk.proxy.preferred_account_id = None;
         on_disk.proxy.security_monitor.blacklist.enabled = true;
         on_disk.proxy.security_monitor.blacklist.block_message = "authoritative-block".to_string();
         on_disk.proxy.image_scheduler.per_account_concurrency = 4;
-        on_disk
-            .proxy
-            .proxy_pool
-            .account_bindings
-            .insert("acc-1".to_string(), "proxy-a".to_string());
         save_app_config(&on_disk).expect("seed disk config");
 
         // 2. Simulate a stale frontend AppConfig snapshot attempting to save an unrelated theme edit
         let mut stale = load_app_config().unwrap();
         stale.theme = "dark".to_string();
-        stale.proxy.preferred_account_id = Some("stale-account-id".to_string());
         stale.proxy.security_monitor.blacklist.enabled = false;
         stale.proxy.security_monitor.blacklist.block_message = "stale".to_string();
         stale.proxy.image_scheduler.per_account_concurrency = 1;
-        stale.proxy.proxy_pool.account_bindings.clear();
 
         let saved = save_generic_app_config(stale).expect("save_generic_app_config");
         let reloaded = load_app_config().expect("reload config");
@@ -702,22 +618,12 @@ mod tests {
         assert_eq!(saved.theme, "dark");
         assert_eq!(reloaded.theme, "dark");
         // Dedicated-endpoint fields preserved from disk
-        assert_eq!(reloaded.proxy.preferred_account_id, None);
         assert!(reloaded.proxy.security_monitor.blacklist.enabled);
         assert_eq!(
             reloaded.proxy.security_monitor.blacklist.block_message,
             "authoritative-block"
         );
         assert_eq!(reloaded.proxy.image_scheduler.per_account_concurrency, 4);
-        assert_eq!(
-            reloaded
-                .proxy
-                .proxy_pool
-                .account_bindings
-                .get("acc-1")
-                .map(String::as_str),
-            Some("proxy-a")
-        );
     }
 
     #[test]

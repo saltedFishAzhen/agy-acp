@@ -53,7 +53,7 @@ async function runTests() {
 
     await test('2. Accurately labels tier variants', () => {
         const fam = 'gemini-3.8-flash';
-        assertEqual(getTierLabel('gemini-3.8-flash', fam), 'Default (无后缀)');
+        assertEqual(getTierLabel('gemini-3.8-flash', fam), 'Default');
         assertEqual(getTierLabel('gemini-3.8-flash-high', fam), 'High');
         assertEqual(getTierLabel('gemini-3.8-flash-medium', fam), 'Medium');
         assertEqual(getTierLabel('gemini-3.8-flash-low', fam), 'Low');

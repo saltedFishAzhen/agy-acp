@@ -62,6 +62,7 @@ fn test_config(root: &Path) -> BridgeConfig {
         agy_path: fake_agent_path(),
         gemini_dir: gemini,
         work_dir: work,
+        proxy: None,
     }
 }
 

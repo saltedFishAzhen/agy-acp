@@ -4,6 +4,21 @@ mod tests {
     use crate::proxy::pipeline::InboundThinkingPipeline;
     use serde_json::json;
 
+    // Prompt topology is complete only after the terminal phase when rewrite
+    // rules are enabled. Assert the same final bytes as generation/count sends.
+    fn align_and_finalize_prompt_topology(request: &mut serde_json::Value) {
+        InboundThinkingPipeline::align_google_request_prefix_topology_with_model(
+            request,
+            "gemini-3.8-flash",
+            None,
+        );
+        let sideloaded = InboundThinkingPipeline::finalize_prompt_sideload(request);
+        crate::proxy::mappers::prompt_sanitizer::PromptSanitizer::finalize_prompt_rewrites_after_sideload(
+            request,
+            sideloaded,
+        );
+    }
+
     #[test]
     fn test_official_claude_alignment() {
         let mut body = json!({
@@ -335,7 +350,6 @@ mod tests {
             ClientThinkingSwitch::Default,
             None,
             None,
-            None,
         );
         let tc_high = gc_high.get("thinkingConfig").unwrap();
         assert_eq!(tc_high["includeThoughts"], true);
@@ -348,7 +362,6 @@ mod tests {
             "gemini-3.8-flash-low",
             &mut gc_low,
             ClientThinkingSwitch::Default,
-            None,
             None,
             None,
         );
@@ -365,7 +378,6 @@ mod tests {
             ClientThinkingSwitch::Default,
             None,
             None,
-            None,
         );
         let tc_med = gc_med.get("thinkingConfig").unwrap();
         assert_eq!(tc_med["includeThoughts"], true);
@@ -380,7 +392,6 @@ mod tests {
             ClientThinkingSwitch::Default,
             None,
             None,
-            None,
         );
         let tc_claude = gc_claude.get("thinkingConfig").unwrap();
         assert_eq!(tc_claude["includeThoughts"], true);
@@ -392,7 +403,6 @@ mod tests {
             "gemini-3.1-pro-high",
             &mut gc_pro,
             ClientThinkingSwitch::Default,
-            None,
             None,
             None,
         );
@@ -481,27 +491,27 @@ mod tests {
 
         // 1. 模型名后缀绝对优先（即使客户端传了相反的 effort）
         assert_eq!(
-            resolve_custom_budget("gemini-9.9-flash-high", None, None, &tb, None),
+            resolve_custom_budget("gemini-9.9-flash-high", None, None, &tb),
             Some(16000)
         );
         assert_eq!(
-            resolve_custom_budget("gemini-9.9-flash-low", Some("high"), None, &tb, None),
+            resolve_custom_budget("gemini-9.9-flash-low", Some("high"), None, &tb),
             Some(2000)
         );
         assert_eq!(
-            resolve_custom_budget("gemini-9.9-flash-medium", None, None, &tb, None),
+            resolve_custom_budget("gemini-9.9-flash-medium", None, None, &tb),
             Some(8000)
         );
 
         // 2. 无后缀时按客户端 effort
         assert_eq!(
-            resolve_custom_budget("gemini-9.9-flash", Some("high"), None, &tb, None),
+            resolve_custom_budget("gemini-9.9-flash", Some("high"), None, &tb),
             Some(16000)
         );
 
         // 3. 客户端数字预算永远不直控（只按配置档位取值）
         assert_eq!(
-            resolve_custom_budget("gemini-9.9-flash", Some("low"), Some(9999), &tb, None),
+            resolve_custom_budget("gemini-9.9-flash", Some("low"), Some(9999), &tb),
             Some(2000)
         );
 
@@ -509,7 +519,7 @@ mod tests {
         let mut tb_default = tb.clone();
         tb_default.mode = ThinkingBudgetMode::Default;
         assert_eq!(
-            resolve_custom_budget("gemini-9.9-flash", None, None, &tb_default, None),
+            resolve_custom_budget("gemini-9.9-flash", None, None, &tb_default),
             None
         );
 
@@ -517,7 +527,7 @@ mod tests {
         let mut tb_single = tb.clone();
         tb_single.custom_value = 7777;
         assert_eq!(
-            resolve_custom_budget("gemini-9.9-flash", None, None, &tb_single, None),
+            resolve_custom_budget("gemini-9.9-flash", None, None, &tb_single),
             Some(7777)
         );
 
@@ -527,7 +537,6 @@ mod tests {
             "gpt-oss-120b-medium",
             &mut gc_budget,
             ClientThinkingSwitch::Default,
-            None,
             None,
             None,
         );
@@ -544,7 +553,6 @@ mod tests {
             ClientThinkingSwitch::Default,
             None,
             None,
-            None,
         );
         assert_eq!(resolved_custom, Some(7777));
         assert_eq!(gc_custom["thinkingConfig"]["thinkingBudget"], 7777);
@@ -559,7 +567,6 @@ mod tests {
             ClientThinkingSwitch::Default,
             Some("high"),
             None,
-            None,
         );
         assert_eq!(gc["thinkingConfig"]["thinkingLevel"], "HIGH");
         assert_eq!(gc["thinkingConfig"]["includeThoughts"], true);
@@ -573,7 +580,6 @@ mod tests {
             ClientThinkingSwitch::Default,
             None,
             None,
-            None,
         );
         assert_eq!(gc_argon["thinkingConfig"]["thinkingLevel"], "MEDIUM");
         assert_eq!(gc_argon["thinkingConfig"]["includeThoughts"], true);
@@ -585,7 +591,6 @@ mod tests {
             "gemini-pro-orchestrator-g1-pro",
             &mut gc_orch,
             ClientThinkingSwitch::Default,
-            None,
             None,
             None,
         );
@@ -625,7 +630,6 @@ mod tests {
             ClientThinkingSwitch::Enabled,
             None,
             Some(64000),
-            None,
         );
 
         let max_tokens = gc["maxOutputTokens"].as_i64().unwrap();
@@ -647,14 +651,8 @@ mod tests {
                 }
             }
         });
-        let wrapped = crate::proxy::mappers::gemini::wrapper::wrap_request(
-            &body,
-            "test-proj",
-            "claude-sonnet-4-6",
-            None,
-            None,
-            None,
-        );
+        let wrapped =
+            crate::proxy::mappers::gemini::wrapper::wrap_request(&body, "claude-sonnet-4-6", None);
         let wrapped_gc = &wrapped["request"]["generationConfig"];
         let wrapped_max = wrapped_gc["maxOutputTokens"].as_u64().unwrap();
         let wrapped_budget = wrapped_gc["thinkingConfig"]["thinkingBudget"]
@@ -697,7 +695,6 @@ mod tests {
             ClientThinkingSwitch::Enabled,
             None,
             Some(16384),
-            None,
         );
 
         let max_tokens = gc["maxOutputTokens"].as_i64().unwrap();
@@ -721,14 +718,8 @@ mod tests {
                 }
             }
         });
-        let wrapped = crate::proxy::mappers::gemini::wrapper::wrap_request(
-            &body,
-            "test-proj",
-            "claude-sonnet-4-6",
-            None,
-            None,
-            None,
-        );
+        let wrapped =
+            crate::proxy::mappers::gemini::wrapper::wrap_request(&body, "claude-sonnet-4-6", None);
         let wrapped_gc = &wrapped["request"]["generationConfig"];
         let wrapped_max = wrapped_gc["maxOutputTokens"].as_u64().unwrap();
         let wrapped_budget = wrapped_gc["thinkingConfig"]["thinkingBudget"]
@@ -770,7 +761,6 @@ mod tests {
             ClientThinkingSwitch::Enabled,
             None,
             Some(8192),
-            None,
         );
 
         let max_tokens1 = gc1["maxOutputTokens"].as_i64().unwrap();
@@ -788,7 +778,6 @@ mod tests {
             ClientThinkingSwitch::Enabled,
             None,
             Some(9000),
-            None,
         );
 
         let max_tokens2 = gc2["maxOutputTokens"].as_i64().unwrap();
@@ -810,10 +799,7 @@ mod tests {
         });
         let wrapped = crate::proxy::mappers::gemini::wrapper::wrap_request(
             &body,
-            "test-proj",
             "gemini-3.8-flash-high",
-            None,
-            None,
             None,
         );
         let wrapped_gc = &wrapped["request"]["generationConfig"];
@@ -844,7 +830,6 @@ mod tests {
             ClientThinkingSwitch::Disabled,
             None,
             Some(0),
-            None,
         );
 
         assert_eq!(gc["thinkingConfig"]["thinkingBudget"], 0);
@@ -948,79 +933,6 @@ mod tests {
         assert!(
             body.get("enabledCreditTypes").is_none(),
             "Consumer accounts must strictly omit field 8 enabledCreditTypes"
-        );
-    }
-
-    #[test]
-    fn test_proxy_token_is_paygo_discrimination() {
-        use std::collections::{HashMap, HashSet};
-        use std::path::PathBuf;
-
-        let base_token = crate::proxy::token_manager::ProxyToken {
-            account_id: "test-paygo".to_string(),
-            priority: 0,
-            model_priorities: HashMap::new(),
-            access_token: "ya29.paygo".to_string(),
-            refresh_token: "ref".to_string(),
-            expires_in: 3600,
-            timestamp: 0,
-            email: "paygo@example.com".to_string(),
-            account_path: PathBuf::from("/tmp/acc.json"),
-            project_id: None,
-            subscription_tier: Some("FREE".to_string()),
-            remaining_quota: Some(100),
-            protected_models: HashSet::new(),
-            forbidden_models: HashSet::new(),
-            reset_time: None,
-            weekly_reset_time: None,
-            validation_blocked: false,
-            validation_blocked_until: 0,
-            validation_url: None,
-            model_quotas: HashMap::new(),
-            model_limits: HashMap::new(),
-            available_models: HashSet::new(),
-            model_metadata: HashMap::new(),
-            model_reset_times: HashMap::new(),
-            model_weekly_reset_times: HashMap::new(),
-            model_quota_windows: HashMap::new(),
-            is_gcp_tos: false,
-            raw_tier: None,
-            model_access: None,
-        };
-
-        // 1. 普通免费消费级账号
-        assert!(!base_token.is_paygo());
-
-        // 2. raw_tier 声明为 GCP_GE_PAYGO_TIER
-        let mut paygo_tier_token = base_token.clone();
-        paygo_tier_token.raw_tier = Some("GCP_GE_PAYGO_TIER".to_string());
-        assert!(paygo_tier_token.is_paygo());
-
-        // 3. 企业签署且绑定了有效 GCP 自费项目
-        let mut custom_proj_token = base_token.clone();
-        custom_proj_token.is_gcp_tos = true;
-        custom_proj_token.project_id = Some("my-vertex-ai-project-987".to_string());
-        assert!(custom_proj_token.is_paygo());
-
-        // 4. 企业签署但未绑定有效项目或为消费级项目，不能判定为 PAYGO
-        let mut consumer_proj_token = base_token.clone();
-        consumer_proj_token.is_gcp_tos = true;
-        consumer_proj_token.project_id = Some("aicode-consumers".to_string());
-        assert!(!consumer_proj_token.is_paygo());
-    }
-
-    // Prompt topology is complete only after the terminal phase when rewrite
-    // rules are enabled. Assert the same final bytes as generation/count sends.
-    fn align_and_finalize_prompt_topology(request: &mut serde_json::Value) {
-        InboundThinkingPipeline::align_google_request_prefix_topology_with_model(
-            request,
-            "gemini-3.8-flash",
-            None,
-        );
-        let sideloaded = InboundThinkingPipeline::finalize_prompt_sideload(request);
-        crate::proxy::mappers::prompt_sanitizer::PromptSanitizer::finalize_prompt_rewrites_after_sideload(
-            request,
-            sideloaded,
         );
     }
 

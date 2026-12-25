@@ -6,39 +6,30 @@ use axum::{
 use base64::Engine as _;
 use bytes::Bytes;
 use serde_json::{json, Value};
-use std::sync::Arc;
 use tracing::{debug, error, info}; // Import Engine trait for encode method
 
+use crate::proxy::common::model_gate::{ModelGate, MODEL_NOT_EXIST};
+use crate::proxy::debug_logger;
 use crate::proxy::mappers::openai::{
     split_namespace_tool_name, transform_openai_request_with_session,
     transform_openai_response_with_anchor, OpenAIContent, OpenAIContentBlock, OpenAIRequest,
     OpenAIResponse,
 };
+use crate::proxy::pipeline::retry::{wait_before_retry, MAX_ATTEMPTS};
 use crate::proxy::pipeline::timing::{TimingBuilderExt, TimingHeaders};
-// use crate::proxy::upstream::client::UpstreamClient; // 通过 state 获取
-use crate::proxy::debug_logger;
-use crate::proxy::pipeline::{
-    extract_image_generation_diagnostic, response_has_inline_image_data,
-    stream_chunk_has_image_data,
-};
+use crate::proxy::pipeline::{extract_image_generation_diagnostic, response_has_inline_image_data};
 use crate::proxy::server::AppState;
-use crate::proxy::upstream::client::mask_email;
 
 const MAX_INPUT_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 #[cfg(test)]
 const MAX_TOTAL_INPUT_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 const CODEX_VISIBLE_THOUGHT_MESSAGE_PREFIX: &str = "msg_thought_";
-use super::common::{
-    apply_retry_strategy, next_rotation_attempt, should_rotate_account, FailureStatusTracker,
-    RequestRetryState, RetryStrategy,
-};
-use crate::modules::account;
+use super::common::FailureStatusTracker;
 use crate::proxy::common::client_adapter::CLIENT_ADAPTERS; // [NEW] Adapter Registry
 use crate::proxy::session_manager::SessionManager;
 use axum::http::HeaderMap;
 use std::io;
 use tokio::task::JoinSet;
-use tokio::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct NormalizedInputImage {
@@ -194,10 +185,6 @@ fn edit_size_input<'a>(aspect_ratio: Option<&'a str>, size: Option<&'a str>) -> 
         })
 }
 
-fn image_account_selection_target(model_to_use: &str) -> &str {
-    model_to_use
-}
-
 fn image_inline_part(image: &NormalizedInputImage) -> Value {
     json!({
         "inlineData": {
@@ -230,17 +217,10 @@ fn build_image_contents(
     parts
 }
 
-fn build_image_edit_body(
-    project_id: String,
-    resolved_model: &str,
-    contents_parts: Vec<Value>,
-    image_config: Value,
-) -> Value {
+fn build_image_body(model: &str, contents_parts: Vec<Value>, image_config: Value) -> Value {
     json!({
-        "project": project_id,
-        "requestId": format!("img-edit-{}", uuid::Uuid::new_v4()),
-        "model": resolved_model,
-        "userAgent": "antigravity",
+        "requestId": format!("img-{}", uuid::Uuid::new_v4()),
+        "model": model,
         "requestType": "image_gen",
         "request": {
             "contents": [{
@@ -249,21 +229,161 @@ fn build_image_edit_body(
             }],
             "generationConfig": {
                 "candidateCount": 1,
-                "imageConfig": image_config,
-                "maxOutputTokens": 8192,
-                "stopSequences": [],
-                "temperature": 1.0,
-                "topP": 0.95,
-                "topK": 40
-            },
-            "safetySettings": [
-                { "category": "HARM_CATEGORY_HARASSMENT", "threshold": "OFF" },
-                { "category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "OFF" },
-                { "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "OFF" },
-                { "category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "OFF" },
-            ]
+                "imageConfig": image_config
+            }
         }
     })
+}
+
+/// 生成一张图片。上游的临时错误，以及返回 200 却没有图片的情况会重试；
+/// 提示词被安全策略拦截时重试没有意义，立即返回。
+async fn request_image(state: &AppState, body: &Value) -> Result<Value, (StatusCode, String)> {
+    let model = body["model"].as_str().unwrap_or_default();
+    let mut last_error = String::new();
+    let mut failure_statuses = FailureStatusTracker::default();
+
+    for attempt in 0..MAX_ATTEMPTS {
+        if crate::proxy::pipeline::terminal::gate_exhausted(
+            "openai_images",
+            attempt + 1,
+            &mut failure_statuses,
+            &mut last_error,
+        ) {
+            break;
+        }
+        let mut permit = super::common::acquire_upstream_permit(state, "image_gen", model)
+            .await
+            .map_err(|retry_after| {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    format!("Image concurrency limit reached. Retry after {retry_after}s."),
+                )
+            })?;
+        permit.mark_dispatched();
+        let started = std::time::Instant::now();
+        let response = match crate::proxy::upstream::client::call("generateContent", body).await {
+            Ok(result) => result.response,
+            Err(e) => {
+                crate::proxy::pipeline::terminal::record_call_error(
+                    &e,
+                    &mut failure_statuses,
+                    "openai_images",
+                    started.elapsed().as_secs_f64(),
+                );
+                last_error = crate::proxy::upstream::client::strip_internal_markers(&e);
+                break;
+            }
+        };
+        let status = response.status();
+        if !status.is_success() {
+            let error_text = response.text().await.unwrap_or_default();
+            drop(permit);
+            failure_statuses.record(status);
+            last_error = format!("Upstream error {status}: {error_text}");
+            if wait_before_retry(status.as_u16(), &error_text, attempt, "image_generation").await {
+                continue;
+            }
+            break;
+        }
+        let json = response
+            .json::<Value>()
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Parse error: {e}")))?;
+        if response_has_inline_image_data(&json) {
+            return Ok(json);
+        }
+        // [Fixes #3756] 上游虽返回 200，但未包含合法图片数据（安全策略拦截、拒答或空候选集）
+        let diag = extract_image_generation_diagnostic(&json);
+        tracing::warn!(
+            status = %diag.status,
+            reason = %diag.message,
+            "[Images] Upstream returned 200 OK without inline image data"
+        );
+        if diag.is_safety_or_policy {
+            return Err((diag.status, diag.message));
+        }
+        failure_statuses.record(diag.status);
+        last_error = diag.message;
+    }
+
+    Err((failure_statuses.final_status(), last_error))
+}
+
+/// 并发生成 `n` 张图片并转换为 OpenAI 的 `data` 数组；只要有一张成功就返回成功。
+async fn generate_images(
+    state: &AppState,
+    n: usize,
+    model: &str,
+    contents_parts: Vec<Value>,
+    image_config: Value,
+    response_format: &str,
+) -> Result<Vec<Value>, (StatusCode, String)> {
+    // JoinSet 子任务不继承 task_local：在 spawn 前捕获请求上下文并在子任务内恢复，
+    // 否则图片链路没有总时间预算。
+    let request_budget = crate::proxy::pipeline::budget::current();
+    let mut tasks = JoinSet::new();
+    for _ in 0..n {
+        let state = state.clone();
+        let budget = request_budget.as_ref().map(|ctx| ctx.fork());
+        let body = build_image_body(model, contents_parts.clone(), image_config.clone());
+        tasks.spawn(async move {
+            crate::proxy::pipeline::budget::scope_optional(budget, request_image(&state, &body))
+                .await
+        });
+    }
+
+    let mut images = Vec::new();
+    let mut errors = Vec::new();
+    let mut failure_statuses = FailureStatusTracker::default();
+    while let Some(task) = tasks.join_next().await {
+        let result = task
+            .unwrap_or_else(|e| Err((StatusCode::BAD_GATEWAY, format!("Task join error: {e}"))));
+        match result {
+            Ok(response) => images.extend(openai_image_items(&response, response_format)),
+            Err((status, error)) => {
+                tracing::error!("[Images] Task failed: {}", error);
+                failure_statuses.record(status);
+                errors.push(error);
+            }
+        }
+    }
+
+    if images.is_empty() {
+        let message = if errors.is_empty() {
+            "No images generated".to_string()
+        } else {
+            errors.join("; ")
+        };
+        return Err((failure_statuses.final_status(), message));
+    }
+    if !errors.is_empty() {
+        tracing::warn!(
+            "[Images] Partial success: {} out of {} requests succeeded. Errors: {}",
+            images.len(),
+            n,
+            errors.join("; ")
+        );
+    }
+    Ok(images)
+}
+
+fn openai_image_items(gemini_response: &Value, response_format: &str) -> Vec<Value> {
+    let raw = gemini_response.get("response").unwrap_or(gemini_response);
+    raw["candidates"][0]["content"]["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| {
+            let image = part.get("inlineData")?;
+            let data = image["data"].as_str().filter(|data| !data.is_empty())?;
+            Some(if response_format == "url" {
+                let mime_type = image["mimeType"].as_str().unwrap_or("image/png");
+                json!({ "url": format!("data:{mime_type};base64,{data}") })
+            } else {
+                json!({ "b64_json": data })
+            })
+        })
+        .collect()
 }
 
 /// Return true only when a streamed chunk contains an actual error event.
@@ -1076,7 +1196,6 @@ fn is_codex_transcript_only_assistant_message(item: &Value, text: &str) -> bool 
 #[cfg(test)]
 mod stream_peek_tests {
     use super::build_image_contents;
-    use super::build_image_edit_body;
     use super::convert_chat_response_to_responses;
     use super::convert_codex_to_openai_request;
     use super::drop_leading_orphan_tool_history;
@@ -1084,11 +1203,11 @@ mod stream_peek_tests {
     use super::extract_image_generation_diagnostic;
     use super::generation_image_size_param;
     use super::history_without_inline_media;
-    use super::image_account_selection_target;
     use super::into_history_without_inline_media;
     use super::is_codex_transcript_only_assistant_message;
     use super::is_edit_image_field;
     use super::is_responses_api_path;
+    use super::openai_image_items;
     use super::parse_generation_input_images;
     use super::response_has_inline_image_data;
     use super::responses_input_item_type;
@@ -1097,7 +1216,6 @@ mod stream_peek_tests {
     use super::rewrite_terminal_assistant_prefill;
     use super::save_session_unless_response_cancelled;
     use super::stream_chunk_has_error_event;
-    use super::stream_chunk_has_image_data;
     use super::validate_input_image_limits;
     use super::validate_responses_image_data_url;
     use super::validate_responses_input_image_limits_with_mode;
@@ -1196,17 +1314,6 @@ data: {"type":"response.failed","response":{"status":"failed","error":{"code":"u
         });
         assert!(!response_has_inline_image_data(&empty));
         assert!(response_has_inline_image_data(&image));
-
-        let empty_chunk =
-            br#"data: {"choices":[{"delta":{"content":"![image](data:image/png;base64,)"}}]}
-
-"#;
-        let image_chunk =
-            br#"data: {"choices":[{"delta":{"content":"![image](data:image/png;base64,AQ==)"}}]}
-
-"#;
-        assert!(!stream_chunk_has_image_data(empty_chunk));
-        assert!(stream_chunk_has_image_data(image_chunk));
     }
 
     #[test]
@@ -1347,8 +1454,7 @@ data: {"type":"response.failed","response":{"status":"failed","error":{"code":"u
 
         let request: OpenAIRequest =
             serde_json::from_value(converted).expect("converted Chat request");
-        let (upstream, _, _, _) =
-            transform_openai_request(&request, "test-project", "gemini-2.5-pro", None);
+        let (upstream, _, _, _) = transform_openai_request(&request, "gemini-2.5-pro");
         let roles = upstream["request"]["contents"]
             .as_array()
             .expect("Gemini contents")
@@ -1405,8 +1511,7 @@ data: {"type":"response.failed","response":{"status":"failed","error":{"code":"u
         let request: OpenAIRequest =
             serde_json::from_value(converted).expect("valid OpenAI request");
 
-        let (upstream, _, _, _) =
-            transform_openai_request(&request, "project", "gemini-3.7-flash-high", None);
+        let (upstream, _, _, _) = transform_openai_request(&request, "gemini-3.7-flash-high");
         let parts = upstream["request"]["contents"]
             .as_array()
             .expect("contents")
@@ -1991,12 +2096,9 @@ data: {"type":"response.failed","response":{"status":"failed","error":{"code":"u
 
         let (mut gemini_payload, _, _, _) = transform_openai_request_with_session(
             &openai_req,
-            "proj-test",
             "gemini-3.8-flash-high",
-            None,
             "sess-test",
             Some("sess-test"),
-            true,
             false,
         );
 
@@ -2241,27 +2343,21 @@ data: {"type":"response.failed","response":{"status":"failed","error":{"code":"u
     }
 
     #[test]
-    fn edit_flash_model_is_used_for_account_selection_and_resolved_upstream_body() {
-        use crate::proxy::mappers::common_utils::try_parse_image_config_with_params;
-
-        let (image_config, model_to_use) =
-            try_parse_image_config_with_params("gemini-3.1-flash-image", None, None, None)
-                .expect("flash edit model config");
+    fn image_items_follow_the_requested_response_format() {
+        let response = json!({ "response": { "candidates": [{ "content": { "parts": [
+            { "text": "done" },
+            { "inlineData": { "mimeType": "image/jpeg", "data": "QUJD" } },
+            { "inlineData": { "mimeType": "image/png", "data": "" } }
+        ] } }] } });
         assert_eq!(
-            image_account_selection_target(&model_to_use),
-            "gemini-3.1-flash-image"
+            openai_image_items(&response, "b64_json"),
+            vec![json!({ "b64_json": "QUJD" })]
         );
-
-        let body = build_image_edit_body(
-            "project".to_string(),
-            "account-resolved-image-model",
-            json!([{"text": "prompt"}])
-                .as_array()
-                .cloned()
-                .expect("parts"),
-            image_config,
+        assert_eq!(
+            openai_image_items(&response, "url"),
+            vec![json!({ "url": "data:image/jpeg;base64,QUJD" })]
         );
-        assert_eq!(body["model"], "account-resolved-image-model");
+        assert!(openai_image_items(&json!({}), "url").is_empty());
     }
 }
 
@@ -2382,9 +2478,8 @@ pub async fn handle_chat_completions(
     // [FIX] Only redirect non-native image aliases (dall-e / midjourney) to the
     // images-generations shim. Native Gemini image models (gemini-3-pro-image*) must
     // flow through the normal pipeline (transform_openai_request -> resolve_request_config),
-    // which correctly sets requestType=image_gen, imageConfig (size/aspect ratio), sessionId,
-    // structured requestId and per-account dynamic model resolution — matching the official
-    // Antigravity client. The old shim dropped `size` and built a divergent upstream body,
+    // which correctly sets requestType=image_gen, imageConfig (size/aspect ratio), and
+    // structured requestId. The old shim dropped `size` and built a divergent upstream body,
     // which caused image generation to silently fail for gemini-3-pro-image.
     if (model_name.contains("image")
         || model_name.contains("dall-e")
@@ -2395,35 +2490,16 @@ pub async fn handle_chat_completions(
             "[ChatRedirection] Redirecting model {} to image generations",
             model_name
         );
-        return intercept_chat_to_image(
-            state,
-            headers,
-            user_identity
-                .as_ref()
-                .map(|identity| identity.token_id.clone()),
-            user_identity
-                .as_ref()
-                .and_then(|id| id.allowed_accounts())
-                .cloned(),
-            body,
-            &model_name,
-        )
-        .await;
+        return intercept_chat_to_image(state, body, &model_name).await;
     }
 
-    let allowed_accounts = user_identity
-        .as_ref()
-        .and_then(|id| id.allowed_accounts())
-        .cloned();
-
-    // [MODEL GATE] 入站模型闸门：缺失/不存在 → 404 model not exist；全池无配额 → 502 no quota accounts
+    // [MODEL GATE] 入站模型闸门：缺失/不存在 → 404 model not exist
     // 门禁已统一完成自定义映射、后台模型与 auto:* 解析；下方直接复用结果，避免二次解析。
-    let gated = match crate::proxy::handlers::common::enforce_model_gate_resolved_scoped(
+    let gated = match crate::proxy::handlers::common::enforce_model_gate(
         &state,
         Some(body.get("model").and_then(|v| v.as_str()).unwrap_or("")),
         "openai",
         upstream_recorder.as_ref().map(|recorder| &recorder.0),
-        allowed_accounts.as_ref(),
     )
     .await
     {
@@ -2433,7 +2509,7 @@ pub async fn handle_chat_completions(
     if let Err(rejection) = crate::proxy::handlers::common::enforce_token_model_access(
         user_identity.as_ref().map(|e| &e.0),
         body.get("model").and_then(|v| v.as_str()).unwrap_or(""),
-        Some(&gated.model),
+        Some(&gated),
         "openai",
         upstream_recorder.as_ref().map(|recorder| &recorder.0),
     ) {
@@ -2472,7 +2548,7 @@ pub async fn handle_chat_completions(
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid request: {}", e)))?;
     // 保留原始请求名（含 -online 后缀供联网探测与审计），同时无条件复用门禁单次解析结果
     let original_requested_model = openai_req.model.clone();
-    openai_req.model = gated.model.clone();
+    openai_req.model = gated.clone();
 
     // Safety: Ensure messages is not empty
     if openai_req.messages.is_empty() {
@@ -2506,7 +2582,6 @@ pub async fn handle_chat_completions(
         openai_req.messages.len(),
         openai_req.stream
     );
-    let mut force_rotate = false;
 
     if debug_logger::is_enabled(&debug_cfg) {
         if let Some(ledger) = normalized_interaction_ledger {
@@ -2602,11 +2677,7 @@ pub async fn handle_chat_completions(
     let effort_hint = thinking_intent.routing_effort.clone();
     let canonical_model = openai_req.model.clone();
     // [ROUTE SINGLE ENTRY] 路由只由 router 决定；variant 仅根据已路由的物理模型解析 spec。
-    openai_req.model = crate::proxy::common::model_mapping::finalize_gated_model_route(
-        &openai_req.model,
-        gated.from_custom_route,
-        effort_hint.as_deref(),
-    );
+    openai_req.model = crate::proxy::acp::route_model(&openai_req.model, effort_hint.as_deref());
     let variant_spec = crate::proxy::common::variant_mapping::resolve_spec_exact(
         &openai_req.model,
         effective_budget_hint,
@@ -2647,26 +2718,7 @@ pub async fn handle_chat_completions(
     let client_tool_names =
         crate::proxy::mappers::openai::request::extract_client_tool_names(&openai_req.tools);
 
-    // 1. 获取 UpstreamClient (Clone handle)
-    let upstream = state.upstream.clone();
-    let text_scheduler = state.text_scheduler.clone();
-    let mut text_permit: Option<crate::proxy::text_scheduler::TextPermit> = None;
-    let image_scheduler = state.image_scheduler.clone();
-    let text_scheduler = state.text_scheduler.clone();
-    let request_timeout = state.request_timeout;
-    let token_manager = state.token_manager;
-    let pool_size = token_manager.len();
-    // [FIX #3485] 自适应多账号池与单账号退避最大重试次数 (单账号3次，多账号整池两轮)
-    let max_attempts = crate::proxy::handlers::common::calculate_max_retry_attempts(pool_size);
-
     let mut last_error = String::new();
-    let mut last_email: Option<String> = None;
-    let mut retry_state = RequestRetryState::default();
-    let mut retry_credentials: Option<(String, String, String, String, u64)> = None;
-    let mut attempted_accounts: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
-    let mut image_permit = None;
-    let mut text_permit: Option<crate::proxy::text_scheduler::TextPermit> = None;
     let mut failure_statuses = FailureStatusTracker::default();
     let mut used_attempts = 0;
     let mut retried_without_thinking = false;
@@ -2674,11 +2726,7 @@ pub async fn handle_chat_completions(
     let mut degraded_gemini_body: Option<Value> = None;
 
     // 2. 模型路由解析 (移到循环外以支持在所有路径返回 X-Mapped-Model)
-    let mapped_model = crate::proxy::common::model_mapping::finalize_gated_model_route(
-        &openai_req.model,
-        gated.from_custom_route,
-        effort_hint.as_deref(),
-    );
+    let mapped_model = crate::proxy::acp::route_model(&openai_req.model, effort_hint.as_deref());
     let anchor = SessionManager::openai_content_anchor(&openai_req);
     let session_scope = crate::proxy::thinking_store::SessionScope::resolve(
         &headers,
@@ -2690,16 +2738,14 @@ pub async fn handle_chat_completions(
             .map(|identity| identity.token_id.as_str()),
     );
     let store_key = session_scope.store_key.clone();
-    let affinity_key = session_scope.affinity_key.clone();
     openai_req.session_id = Some(store_key.clone());
     let client_session_id = session_scope.client_id.clone();
 
-    while let Some(attempt) = next_rotation_attempt(
-        &mut used_attempts,
-        max_attempts,
-        retry_credentials.is_some(),
-    ) {
-        // [Pipeline Terminal] 全局预算耗尽：统一记终态、补 last_error、直接退出轮换
+    while used_attempts < MAX_ATTEMPTS {
+        let attempt = used_attempts;
+        used_attempts += 1;
+
+        // [Pipeline Terminal] 全局预算耗尽：统一记终态、补 last_error、直接退出
         if crate::proxy::pipeline::terminal::gate_exhausted(
             "openai",
             attempt + 1,
@@ -2725,117 +2771,22 @@ pub async fn handle_chat_completions(
             None, // body
         );
 
-        // 4. 获取 Token (使用准确的 request_type)
-        // 关键：在重试尝试时根据 force_rotate 决定是否轮换账号
-        let (access_token, project_id, email, account_id, _wait_ms) = if let Some(credentials) =
-            retry_credentials.take()
+        let mut permit = match super::common::acquire_upstream_permit(
+            &state,
+            &config.request_type,
+            &config.final_model,
+        )
+        .await
         {
-            if config.request_type != "image_gen" {
-                let norm_model =
-                    crate::proxy::common::model_mapping::normalize_to_standard_id(&mapped_model)
-                        .unwrap_or_else(|| mapped_model.clone());
-                if let Err(retry_after) = text_scheduler
-                    .acquire_retry_rpm_ticket(
-                        &credentials.3,
-                        &norm_model,
-                        std::time::Duration::from_secs(request_timeout),
-                    )
-                    .await
-                {
-                    return Ok(
-                        crate::proxy::handlers::common::build_text_scheduler_saturated_response(
-                            "openai",
-                            mapped_model.as_str(),
-                            &format!(
-                                "All accounts reached text scheduler concurrency/RPM limit. Retry after {}s.",
-                                retry_after
-                            ),
-                            retry_after,
-                        ),
-                    );
-                }
-            }
-            credentials
-        } else if config.request_type == "image_gen" {
-            drop(image_permit.take());
-            match token_manager
-                .get_image_token_scoped(
-                    force_rotate,
-                    Some(&affinity_key),
-                    &mapped_model,
-                    &image_scheduler,
-                    request_timeout,
-                    allowed_accounts.as_ref(),
-                )
-                .await
-            {
-                Ok((access_token, project_id, email, account_id, wait_ms, permit)) => {
-                    image_permit = Some(permit);
-                    (access_token, project_id, email, account_id, wait_ms)
-                }
-                Err((status, message)) => {
-                    failure_statuses.record(status);
-                    last_error = message;
-                    break;
-                }
-            }
-        } else {
-            drop(text_permit.take());
-            match crate::proxy::handlers::common::acquire_text_token_and_permit(
-                &token_manager,
-                &text_scheduler,
-                &config.request_type,
-                force_rotate,
-                Some(&affinity_key),
-                &mapped_model,
-                &attempted_accounts,
-                allowed_accounts.as_ref(),
-                request_timeout,
-            )
-            .await
-            {
-                Ok((access_token, project_id, email, account_id, wait_ms, permit)) => {
-                    text_permit = Some(permit);
-                    (access_token, project_id, email, account_id, wait_ms)
-                }
-                Err((_status, e, retry_after)) => {
-                    if let Some(ra) = retry_after {
-                        return Ok(
-                            crate::proxy::handlers::common::build_text_scheduler_saturated_response(
-                                "openai",
-                                mapped_model.as_str(),
-                                &e,
-                                ra,
-                            ),
-                        );
-                    }
-                    if !failure_statuses.is_empty() {
-                        tracing::warn!(
-                            "[{}] All available accounts attempted or exhausted for this request, breaking retry loop to return upstream error",
-                            trace_id
-                        );
-                        break;
-                    }
-                    return Ok(crate::proxy::handlers::common::build_token_error_response(
-                        "openai",
-                        mapped_model.as_str(),
-                        None,
-                        &e,
-                    ));
-                }
+            Ok(permit) => permit,
+            Err(retry_after) => {
+                return Ok(super::common::build_scheduler_saturated_response(
+                    "openai",
+                    mapped_model.as_str(),
+                    retry_after,
+                ));
             }
         };
-
-        let in_flight_guard = Arc::new(token_manager.acquire_in_flight(&account_id));
-
-        // [NEW v4.1.29] 获取完整 Token 对象用于动态规格查询
-        let proxy_token = token_manager.get_token_by_id(&account_id);
-        let mapped_model = token_manager
-            .resolve_dynamic_model_for_account(&account_id, &mapped_model)
-            .await;
-
-        last_email = Some(email.clone());
-        info!("✓ Using account: {} (type: {})", email, config.request_type);
 
         // 4. 转换请求 (返回内容包含 session_id, message_count, prefix_hash)
         let tf_start = std::time::Instant::now();
@@ -2845,12 +2796,9 @@ pub async fn handle_chat_completions(
             } else {
                 let (mut b, s, c, p) = transform_openai_request_with_session(
                     &openai_req,
-                    &project_id,
                     &mapped_model,
-                    proxy_token.as_ref(),
-                    &affinity_key,
+                    &store_key,
                     None,
-                    false,
                     retried_without_thinking,
                 );
                 if heal_flags.retried_with_capacity_promoted {
@@ -2886,7 +2834,6 @@ pub async fn handle_chat_completions(
             &mut gemini_body,
         );
         crate::proxy::mappers::common_utils::ensure_gemini_payload_ends_with_user(&mut gemini_body);
-        let estimated_input_tokens = crate::proxy::pipeline::estimate_tokens(&gemini_body);
         if let Some(ref recorder) = upstream_recorder {
             recorder.set_value(&gemini_body);
         }
@@ -2943,21 +2890,6 @@ pub async fn handle_chat_completions(
         } else {
             "generateContent"
         };
-        let query_string = if actual_stream { Some("alt=sse") } else { None };
-
-        // [FIX #1522] Inject Anthropic Beta Headers for Claude models (OpenAI path)
-        let mut extra_headers = std::collections::HashMap::new();
-        extra_headers.insert("x-session-id".to_string(), client_session_id.clone());
-        if mapped_model.to_lowercase().contains("claude") {
-            extra_headers.insert(
-                "anthropic-beta".to_string(),
-                "claude-code-20250219".to_string(),
-            );
-            tracing::debug!(
-                "[{}] Injected Anthropic beta headers for Claude model (via OpenAI)",
-                trace_id
-            );
-        }
 
         let preceding_turn_anchor = gemini_body
             .get("request")
@@ -2970,167 +2902,25 @@ pub async fn handle_chat_completions(
             crate::proxy::thinking_store::compute_causal_anchor(preceding_turn_anchor.as_ref());
 
         let upstream_req_start = std::time::Instant::now();
-        if let Some(ref mut permit) = text_permit {
-            permit.mark_dispatched();
-        }
-        let call_result = match upstream
-            .call_v1_internal_with_headers(
-                method,
-                &access_token,
-                gemini_body.clone(),
-                query_string,
-                extra_headers.clone(),
-                Some(account_id.as_str()),
-            )
-            .await
-        {
+        permit.mark_dispatched();
+        let call_result = match crate::proxy::upstream::client::call(method, &gemini_body).await {
             Ok(r) => r,
             Err(e) => {
-                last_error = e.clone();
-                drop(image_permit.take());
-                // 终态（首字节 / 上传 / 全局预算 / 重放上限）都不是账号故障：
-                // 不冷却、不跨账号重放；判定、状态码与观测统一由 pipeline::terminal 给出。
-                if let Some(handling) = crate::proxy::pipeline::terminal::apply_terminal(
+                crate::proxy::pipeline::terminal::record_call_error(
                     &e,
                     &mut failure_statuses,
                     "openai",
-                    attempt + 1,
-                    max_attempts,
                     upstream_req_start.elapsed().as_secs_f64(),
-                    |err| token_manager.mark_account_transient_failure(&account_id, 30, err),
-                ) {
-                    debug!(
-                        "OpenAI Request failed on attempt {}/{} (terminal={}): {}",
-                        attempt + 1,
-                        max_attempts,
-                        handling.terminal.as_str(),
-                        crate::proxy::upstream::client::strip_internal_markers(&e)
-                    );
-                    // 终态都不是账号故障：解绑 / 换号 / 原地重放统一由 pipeline 按调度模式裁决。
-                    // CacheFirst 下文本请求绝不解绑 / 换号；Balance 下传输层断连先原地重连一次。
-                    let terminal_plan = retry_state.plan_terminal(
-                        &account_id,
-                        handling.disposition,
-                        token_manager.get_scheduling_mode().await,
-                        config.request_type != "image_gen",
-                    );
-                    if terminal_plan.abandon_sticky_account {
-                        token_manager.abandon_session(&affinity_key, &account_id);
-                        tracing::debug!(
-                            "Unbound session {} from account {} due to terminal {}",
-                            affinity_key,
-                            email,
-                            handling.terminal.as_str()
-                        );
-                    }
-                    match terminal_plan.next {
-                        crate::proxy::pipeline::TerminalNextStep::Stop => break,
-                        crate::proxy::pipeline::TerminalNextStep::RetrySameAccount => {
-                            tracing::info!(
-                                "Upstream terminal {} on account {} (attempt {}/{}): keeping session {} bound and retrying the same account in-place to preserve KV cache",
-                                handling.terminal.as_str(),
-                                email,
-                                attempt + 1,
-                                max_attempts,
-                                affinity_key
-                            );
-                            retry_credentials = Some((
-                                access_token.clone(),
-                                project_id.clone(),
-                                email.clone(),
-                                account_id.clone(),
-                                0,
-                            ));
-                            continue;
-                        }
-                        crate::proxy::pipeline::TerminalNextStep::Rotate => {}
-                    }
-                    crate::proxy::pipeline::rotation::record_attempted_account(
-                        &mut attempted_accounts,
-                        &account_id,
-                        pool_size,
-                        &mut force_rotate,
-                    );
-                    continue;
-                }
-
-                // [Gateway Self-Answer Guard] 模型不存在 / 无可用账号：不罚号、不轮换
-                if let Some((status, reason)) =
-                    crate::proxy::common::model_gate::self_answer_disposition(&e)
-                {
-                    failure_statuses.record(status);
-                    last_error = reason.to_string();
-                    break;
-                }
-
-                // 非终态（连接失败 / 调度异常）：冷却该账号并继续轮换
-                failure_statuses.record(StatusCode::BAD_GATEWAY);
-                token_manager.mark_account_transient_failure(&account_id, 30, &e);
-                crate::proxy::pipeline::rotation::record_attempted_account(
-                    &mut attempted_accounts,
-                    &account_id,
-                    pool_size,
-                    &mut force_rotate,
                 );
-                debug!(
-                    "OpenAI Request failed on attempt {}/{}: {}",
-                    attempt + 1,
-                    max_attempts,
-                    e
-                );
-                continue;
+                last_error = e;
+                break;
             }
         };
 
         let effective_attempt_start = call_result.effective_attempt_start;
-        let mut fallback_attempts = call_result.fallback_attempts.clone();
-        let fallback_overhead_ms = call_result.fallback_overhead_s() * 1000.0;
-        let attempts_b64 =
-            crate::proxy::handlers::common::encode_attempts_header(&fallback_attempts);
-
-        // [NEW] 记录端点降级日志到 debug 文件
-        if call_result.has_fallback() && debug_logger::is_enabled(&debug_cfg) {
-            let fallback_entries: Vec<Value> = call_result
-                .fallback_attempts
-                .iter()
-                .map(|a| {
-                    json!({
-                        "endpoint_url": a.endpoint_url,
-                        "status": a.status,
-                        "error": a.error,
-                    })
-                })
-                .collect();
-            let payload = json!({
-                "kind": "endpoint_fallback",
-                "protocol": "openai",
-                "trace_id": trace_id,
-                "original_model": openai_req.model,
-                "mapped_model": mapped_model,
-                "attempt": attempt,
-                "account": mask_email(&email),
-                "fallback_attempts": fallback_entries,
-            });
-            debug_logger::write_debug_payload(
-                &debug_cfg,
-                Some(&trace_id),
-                "endpoint_fallback",
-                &payload,
-            )
-            .await;
-        }
-
         let response = call_result.response;
-        // [NEW] 提取实际请求的上游端点 URL，用于日志记录和排查
-        let upstream_url = response.url().to_string();
         let status = response.status();
         if status.is_success() {
-            let track_image_success = config.request_type == "image_gen";
-            if !track_image_success {
-                token_manager.commit_session(&affinity_key, &account_id);
-                // [智能限流] 请求成功，重置该账号的连续失败计数
-                token_manager.mark_account_success(&account_id);
-            }
             // 5. 处理流式 vs 非流式
             if actual_stream {
                 use axum::body::Body;
@@ -3145,7 +2935,6 @@ pub async fn handle_chat_completions(
                     "request_type": config.request_type,
                     "attempt": attempt,
                     "status": status.as_u16(),
-                    "upstream_url": upstream_url,
                 });
                 let gemini_stream = debug_logger::wrap_stream_with_debug(
                     Box::pin(response.bytes_stream()),
@@ -3157,13 +2946,8 @@ pub async fn handle_chat_completions(
 
                 // [Auto-Heal] 纯思考空回复流式自愈门禁 (Pipeline First)
                 let auto_heal_ctx = crate::proxy::pipeline::auto_heal::ThinkingAutoHealContext {
-                    upstream: upstream.clone(),
                     method,
-                    access_token: access_token.clone(),
                     original_body: gemini_body.clone(),
-                    query_string,
-                    extra_headers: extra_headers.clone(),
-                    account_id: Some(account_id.clone()),
                     trace_id: trace_id.clone(),
                     budget: crate::proxy::pipeline::budget::current(),
                 };
@@ -3172,26 +2956,6 @@ pub async fn handle_chat_completions(
                         Box::pin(gemini_stream),
                         auto_heal_ctx,
                     );
-                let qos_is_thinking = crate::proxy::pipeline::qos::payload_enables_thinking(
-                    &gemini_body,
-                    Some(&mapped_model),
-                ) || effort_hint.is_some()
-                    || openai_req.thinking.is_some()
-                    || openai_req.reasoning.is_some()
-                    || openai_req.reasoning_effort.is_some();
-                let qos_tracker =
-                    std::sync::Arc::new(crate::proxy::pipeline::qos::QosAttemptTracker::new(
-                        token_manager.clone(),
-                        account_id.clone(),
-                        Some(affinity_key.clone()),
-                        qos_is_thinking,
-                        Some(estimated_input_tokens),
-                    ));
-                let gemini_stream = crate::proxy::pipeline::qos::wrap_gemini_stream_with_qos_usage(
-                    gemini_stream,
-                    qos_tracker.clone(),
-                );
-
                 // [P1 FIX] Enhanced Peek logic to handle heartbeats and slow start
                 // Pre-read until we find meaningful content, skip heartbeats
                 use crate::proxy::mappers::openai::streaming::create_openai_sse_stream_with_anchor;
@@ -3220,7 +2984,7 @@ pub async fn handle_chat_completions(
                 // 仅非流式请求需要在返回前拿到首块。
                 headers_ms = effective_attempt_start.elapsed().as_micros() as f64 / 1000.0;
                 if !client_wants_stream {
-                    let is_thinking = crate::proxy::pipeline::qos::payload_enables_thinking(
+                    let is_thinking = crate::proxy::pipeline::stream_peek::payload_enables_thinking(
                         &gemini_body,
                         Some(&mapped_model),
                     ) || openai_req.thinking.is_some()
@@ -3251,24 +3015,13 @@ pub async fn handle_chat_completions(
                             bytes, ..
                         } => {
                             ttft_ms = effective_attempt_start.elapsed().as_micros() as f64 / 1000.0;
-                            qos_tracker.on_first_byte(ttft_ms);
-                            if let Some(effective_item) =
-                                fallback_attempts.iter_mut().find(|a| a.is_effective)
-                            {
-                                effective_item.duration_s = ttft_ms / 1000.0;
-                            }
-                            let _ = crate::proxy::monitor::CURRENT_UPSTREAM_CAPTURE.try_with(
-                                |holder| {
-                                    holder.set_attempts(fallback_attempts.clone());
-                                },
-                            );
                             first_data_chunk = Some(bytes);
                         }
                         crate::proxy::pipeline::stream_peek::PeekOutcome::Timeout {
                             budget_secs,
                             ..
                         } => {
-                            // 首包预算耗尽不是账号故障：不跨账号重放，直接 504
+                            // 首包预算耗尽说明上游已经很慢，不再重放，直接 504
                             last_error = format!("First chunk timeout after {}s", budget_secs);
                             crate::proxy::pipeline::terminal::record_first_byte_timeout(
                                 "openai",
@@ -3279,7 +3032,6 @@ pub async fn handle_chat_completions(
                         }
                         crate::proxy::pipeline::stream_peek::PeekOutcome::ErrorEvent { .. } => {
                             last_error = "Error event during peek".to_string();
-                            force_rotate = true;
                             failure_statuses.record(StatusCode::BAD_GATEWAY);
                             continue;
                         }
@@ -3288,19 +3040,17 @@ pub async fn handle_chat_completions(
                             ..
                         } => {
                             last_error = format!("Stream error during peek: {}", error);
-                            force_rotate = true;
                             failure_statuses.record(StatusCode::BAD_GATEWAY);
                             continue;
                         }
                         crate::proxy::pipeline::stream_peek::PeekOutcome::Eof { .. } => {
                             last_error = "Empty response stream during peek".to_string();
-                            force_rotate = true;
                             failure_statuses.record(StatusCode::BAD_GATEWAY);
                             continue;
                         }
                     }
                 } else {
-                    // 流式：发头时 TTFT 未知（-1）；真实值由首块探针上报 QoS。
+                    // 流式：发头时 TTFT 未知（-1）；真实值由首块探针写入监控。
                     ttft_ms = crate::proxy::pipeline::stream_peek::TTFT_UNKNOWN_MS;
                 }
 
@@ -3317,64 +3067,36 @@ pub async fn handle_chat_completions(
                 };
 
                 // [NEW] 针对 OpenAI 流增加 300 秒空闲超时保护
-                let image_permit_for_stream = image_permit.take();
-                let text_permit_for_stream = text_permit.take();
-                let track_image_success = config.request_type == "image_gen";
-                let image_success_manager = token_manager.clone();
-                let image_success_account = account_id.clone();
-                let image_success_model = mapped_model.clone();
-                let in_flight_guard_for_stream = Arc::clone(&in_flight_guard);
                 let combined_stream = async_stream::stream! {
-                    let _in_flight = in_flight_guard_for_stream;
-                    let _image_permit = image_permit_for_stream;
-                    let _text_permit = &text_permit_for_stream;
+                    // 许可随流一起释放，流未结束前始终占用并发名额
+                    let _permit = permit;
                     let mut s = Box::pin(combined_stream);
-                    let mut saw_image_data = false;
-                    let mut stream_failed = false;
 
                     loop {
                         match tokio::time::timeout(std::time::Duration::from_secs(300), s.next()).await {
                             Ok(Some(Ok(bytes))) => {
-                                if stream_chunk_has_error_event(&bytes) {
-                                    stream_failed = true;
-                                }
-                                if track_image_success && stream_chunk_has_image_data(&bytes) {
-                                    saw_image_data = true;
-                                }
                                 yield Ok::<Bytes, String>(bytes);
                             }
                             Ok(Some(Err(error))) => {
-                                stream_failed = true;
                                 yield Err::<Bytes, String>(error);
                                 break;
                             }
                             Ok(None) => break,
                             Err(_) => {
                                 tracing::error!("[OpenAI-SSE] Idle timeout after 300s, terminating stream");
-                                stream_failed = true;
                                 yield Err::<Bytes, String>("Stream idle timeout after 300s".to_string());
                                 break;
                             }
                         }
                     }
-
-                    if track_image_success && saw_image_data && !stream_failed {
-                        image_success_manager.mark_account_success(&image_success_account);
-                        image_success_manager
-                            .clear_persisted_live_limit(
-                                &image_success_account,
-                                Some(&image_success_model),
-                            );
-                    }
                 };
-                // [QoS] 流式：以首个真实数据块上报 TTFT；非流式已由 peek 上报
+                // 流式：以首个真实数据块记录 TTFT；非流式已由 peek 记录
                 let ttft_seen = std::sync::Arc::new(std::sync::OnceLock::<f64>::new());
                 let ttft_seen_cb = ttft_seen.clone();
                 let combined_stream: std::pin::Pin<
                     Box<dyn futures::Stream<Item = Result<Bytes, String>> + Send>,
                 > = if client_wants_stream {
                     let ttft_start = effective_attempt_start;
-                    let qos_tracker_cb = qos_tracker.clone();
                     Box::pin(
                         crate::proxy::pipeline::stream_peek::wrap_stream_with_ttft_probe(
                             combined_stream,
@@ -3387,7 +3109,6 @@ pub async fn handle_chat_completions(
                             },
                             move |ttft| {
                                 let _ = ttft_seen_cb.set(ttft);
-                                qos_tracker_cb.on_first_byte(ttft);
                             },
                         ),
                     )
@@ -3403,7 +3124,6 @@ pub async fn handle_chat_completions(
                     "request_type": config.request_type,
                     "attempt": attempt,
                     "status": status.as_u16(),
-                    "upstream_url": upstream_url,
                 });
                 let combined_stream = debug_logger::wrap_stream_with_debug(
                     Box::pin(combined_stream),
@@ -3449,7 +3169,6 @@ pub async fn handle_chat_completions(
                         .header("Cache-Control", "no-cache")
                         .header("Connection", "keep-alive")
                         .header("X-Accel-Buffering", "no")
-                        .header("X-Account-Email", &email)
                         .header("X-Mapped-Model", &mapped_model)
                         .header("X-Upstream-Model", config.final_model.as_str())
                         .header("X-Session-Id", &client_session_id)
@@ -3461,8 +3180,6 @@ pub async fn handle_chat_completions(
                                 think_fill_ms,
                                 ttft_ms,
                                 headers_ms,
-                                fallback_overhead_ms,
-                                attempts_b64.as_deref().unwrap_or(""),
                             ),
                             crate::proxy::pipeline::timing::StreamTtftCapture(ttft_seen.clone()),
                         )
@@ -3502,7 +3219,6 @@ pub async fn handle_chat_completions(
                             return Ok(Response::builder()
                                 .status(StatusCode::OK)
                                 .header("Content-Type", "application/json")
-                                .header("X-Account-Email", email.as_str())
                                 .header("X-Mapped-Model", mapped_model.as_str())
                                 .header("X-Upstream-Model", full_response.model.as_str())
                                 .header("X-Session-Id", client_session_id.as_str())
@@ -3513,8 +3229,6 @@ pub async fn handle_chat_completions(
                                     think_fill_ms,
                                     ttft_ms,
                                     headers_ms,
-                                    fallback_overhead_ms,
-                                    attempts_b64.as_deref().unwrap_or(""),
                                 ))
                                 .body(Body::from(
                                     serde_json::to_string(&full_response).unwrap_or_default(),
@@ -3534,13 +3248,6 @@ pub async fn handle_chat_completions(
                 }
             }
 
-            // QoS/TTFT 已由 peek 在首个数据块上报；这里不能再用“整条响应完成时间”覆盖
-            if let Some(effective_item) = fallback_attempts.iter_mut().find(|a| a.is_effective) {
-                effective_item.duration_s = ttft_ms / 1000.0;
-            }
-            let _ = crate::proxy::monitor::CURRENT_UPSTREAM_CAPTURE.try_with(|holder| {
-                holder.set_attempts(fallback_attempts.clone());
-            });
             let gemini_resp: Value = response
                 .json()
                 .await
@@ -3606,19 +3313,16 @@ pub async fn handle_chat_completions(
             return Ok(Response::builder()
                 .status(StatusCode::OK)
                 .header("Content-Type", "application/json")
-                .header("X-Account-Email", email.as_str())
                 .header("X-Mapped-Model", mapped_model.as_str())
                 .header("X-Upstream-Model", config.final_model.as_str())
                 .header("X-Session-Id", client_session_id.as_str())
                 .header("X-Antigravity-Session-Id", client_session_id.as_str())
-                .timing_core(&TimingHeaders::new(
+                .timing(&TimingHeaders::new(
                     clean_ms,
                     norm_ms,
                     think_fill_ms,
                     ttft_ms,
                     headers_ms,
-                    0.0,
-                    "",
                 ))
                 .body(Body::from(
                     serde_json::to_string(&openai_response).unwrap_or_default(),
@@ -3657,8 +3361,6 @@ pub async fn handle_chat_completions(
                 "request_type": config.request_type,
                 "attempt": attempt,
                 "status": status_code,
-                "upstream_url": upstream_url,
-                "account": mask_email(&email),
                 "error_text": error_text,
             });
             debug_logger::write_debug_payload(
@@ -3670,11 +3372,6 @@ pub async fn handle_chat_completions(
             .await;
         }
 
-        // [Grace Policy] SchedulingMode 不参与此裁决：429 微间隙 GraceRetry 属于
-        // “账号池保护”（Fixes #3329/#3409），单账号等待已由 RequestRetryState 限制为
-        // 每账号一次，不存在无界等待。Claude 因历史原因仍按调度模式决定是否原地等待。
-
-        // 确定重试策略：传入当前 attempt 与 pool_size，执行智能自适应裁决
         // 统一流水线决策判定：协议无关的限流与错误判定
         let classification = crate::proxy::pipeline::UpstreamClassification::classify(
             status_code,
@@ -3683,7 +3380,7 @@ pub async fn handle_chat_completions(
         );
 
         // [Pipeline Auto-Heal] 503 过载 / 400 tool_choice 冲突 / 400 损坏图片：
-        // 三者均是对已转出的 Gemini 报文的原地修复，统一在同账号重试（换号只会重蹈覆车）。
+        // 三者均是对已转出的 Gemini 报文的原地修复，修复后立即重发，不占用重试次数。
         if let Some(heal) = crate::proxy::pipeline::try_auto_heal(
             &classification,
             status_code,
@@ -3692,58 +3389,31 @@ pub async fn handle_chat_completions(
             &mut degraded_gemini_body,
             &mut heal_flags,
         ) {
-            force_rotate = false;
+            used_attempts -= 1;
             crate::proxy::stage_trace::StageTrace::alert_current(
                 "self_heal",
-                format!(
-                    "protocol=openai kind={} status={} account={}",
-                    heal.kind, status_code, email
-                ),
+                format!("protocol=openai kind={} status={}", heal.kind, status_code),
             );
             tokio::time::sleep(std::time::Duration::from_millis(heal.delay_ms)).await;
             continue;
         }
 
         if classification.is_model_not_found() {
-            // [Pipeline Policy] UA 门禁短路 + 单模型临时熔断 + 是否换号的决策已下沉
-            let custom_ua = state.upstream.get_user_agent_override().await;
-            let can_rotate = crate::proxy::pipeline::policy::apply_model_not_found_with_ua(
-                &mapped_model,
-                status_code,
-                &error_text,
-                custom_ua.as_deref(),
-                attempt,
-                pool_size,
-                || token_manager.mark_model_unsupported(&account_id, &mapped_model, Some(900)),
-            );
-
-            if can_rotate {
-                token_manager.abandon_session(&affinity_key, &account_id);
-                tracing::warn!(
-                    "[{}] 上游报错模型不可用 (HTTP {})，已标记账号 {} 对模型 [{}] 临时熔断，继续换号重试 ({}/{})...",
-                    trace_id, status_code, email, mapped_model, attempt, pool_size
-                );
-                force_rotate = true;
-                continue;
-            }
-
             tracing::warn!(
-                "[{}] Pipeline: Target model [{}] not found on upstream (HTTP {}). Pool exhausted without account-level lockout.",
-                trace_id, mapped_model, status_code
+                "[{}] Target model [{}] not found on upstream (HTTP {})",
+                trace_id,
+                mapped_model,
+                status_code
             );
-            let dual_err = crate::proxy::handlers::common::build_dual_track_error_with_ua(
+            let dual_err = crate::proxy::handlers::common::build_dual_track_error(
                 "openai",
                 status_code,
                 &mapped_model,
                 &error_text,
-                custom_ua.as_deref(),
             );
             return Ok((
                 StatusCode::from_u16(status_code).unwrap_or(StatusCode::NOT_FOUND),
-                [
-                    ("X-Account-Email", email.as_str()),
-                    ("X-Mapped-Model", mapped_model.as_str()),
-                ],
+                [("X-Mapped-Model", mapped_model.as_str())],
                 Json(dual_err),
             )
                 .into_response());
@@ -3753,14 +3423,13 @@ pub async fn handle_chat_completions(
             if !retried_without_thinking {
                 retried_without_thinking = true;
                 tracing::warn!(
-                    "[{}] Pipeline: Thinking signature error detected on upstream (HTTP {}). Surgically purging corrupted signatures and retrying on same account.",
+                    "[{}] Pipeline: Thinking signature error detected on upstream (HTTP {}). Purging corrupted signatures and retrying.",
                     trace_id, status_code
                 );
-                // 1. 精准定向净化 ThinkingStore 中的异构污染签名（保留思考文本与健康签名）
+                // 精准定向净化 ThinkingStore 中的异构污染签名（保留思考文本与健康签名）
                 session_scope.purge_signatures(&mapped_model);
-                // 2. 请求体不做特化：重试轮次由流水线统一将思考块降级为正文并清理签名
-                // 3. 保持同一账号原地重试
-                force_rotate = false;
+                // 请求体不做特化：重试轮次由流水线统一将思考块降级为正文并清理签名
+                used_attempts -= 1;
                 continue;
             } else {
                 tracing::warn!(
@@ -3770,219 +3439,20 @@ pub async fn handle_chat_completions(
             }
         }
 
-        let sticky_cfg = token_manager.get_sticky_config().await;
-        let allow_grace =
-            crate::proxy::pipeline::rotation::scheduling_allows_grace(sticky_cfg.mode, pool_size);
-        let http_plan = retry_state.plan_http_retry(
-            &account_id,
-            status_code,
-            &error_text,
-            retry_after.as_deref(),
-            retried_without_thinking,
-            attempt,
-            pool_size,
-            sticky_cfg.mode,
-            config.request_type != "image_gen",
-            sticky_cfg.max_wait_seconds,
-            allow_grace,
-            &classification,
-        );
-
-        let should_mark_limited = classification.should_lock_account_on_attempt(
-            status_code,
-            &error_text,
-            retry_after.as_deref(),
-            attempt,
-        );
-        let needs_quota_refresh = if should_mark_limited {
-            token_manager
-                .mark_rate_limited_fast(
-                    &email,
-                    status_code,
-                    retry_after.as_deref(),
-                    &error_text,
-                    Some(&mapped_model),
-                )
-                .await
-        } else {
-            false
-        };
-        if !matches!(&http_plan.strategy, RetryStrategy::GraceRetry(_)) {
-            drop(image_permit.take());
-        }
-        if needs_quota_refresh {
-            token_manager
-                .refresh_quota_lock_after_fast_mark(&email, Some(&mapped_model))
-                .await;
-        }
-
-        if http_plan.abandon_sticky_account {
-            token_manager.abandon_session(&affinity_key, &account_id);
-        }
-
-        // [FIX] 403 时优先检测 VALIDATION_REQUIRED 并设置 is_forbidden / validation_block 状态，确保及时提取 URL 与更新 UI
-        if status_code == 403 {
-            // 地区不支持或端点级/内部网关型 403（如 Sandbox ÜberProxy Lockdown）与账号状态无关，严禁标记账号或模型冻结
-            if crate::models::account::is_non_account_403_error(&error_text) {
-                tracing::warn!(
-                    "[OpenAI] 403 detected on account {} but identified as non-account error (location/endpoint), skipping forbidden mark",
-                    email
-                );
-            } else if let Some(acc_id) = token_manager.get_account_id_by_email(&email) {
-                if error_text.contains("VALIDATION_REQUIRED")
-                    || error_text.contains("verify your account")
-                    || error_text.contains("Verify your account")
-                    || error_text.contains("validation_url")
-                {
-                    tracing::warn!(
-                        "[OpenAI] VALIDATION_REQUIRED detected on account {}, temporarily blocking",
-                        email
-                    );
-                    let block_minutes = 10i64;
-                    let block_until = chrono::Utc::now().timestamp() + (block_minutes * 60);
-
-                    if let Err(e) = token_manager
-                        .set_validation_block_public(&acc_id, block_until, &error_text)
-                        .await
-                    {
-                        tracing::error!("Failed to set validation block: {}", e);
-                    }
-                } else {
-                    // 设置 is_forbidden 状态并持久化（同时传入请求模型与映射模型，彻底消除动态改写盲区）
-                    if let Err(e) = token_manager
-                        .set_forbidden_with_models(
-                            &acc_id,
-                            &error_text,
-                            Some(&mapped_model),
-                            Some(&config.final_model),
-                        )
-                        .await
-                    {
-                        tracing::error!("Failed to set forbidden status: {}", e);
-                    }
-                }
-            }
-        }
-
-        // 执行退避
-        if apply_retry_strategy(
-            http_plan.strategy.clone(),
-            attempt,
-            max_attempts,
-            status_code,
-            &trace_id,
-        )
-        .await
-        {
-            // [NEW] Apply Client Adapter "let_it_crash" strategy
-            if let Some(adapter) = &client_adapter {
-                if adapter.let_it_crash() && attempt > 0 {
-                    tracing::warn!(
-                        "[OpenAI] let_it_crash active: Aborting retries after attempt {}",
-                        attempt
-                    );
-                    break;
-                }
-            }
-
-            match http_plan.next {
-                crate::proxy::pipeline::TerminalNextStep::RetrySameAccount => {
-                    debug!(
-                        "[{}] Keeping same account {} for status {} (CacheFirst/Grace in-place retry)",
-                        trace_id, email, status_code
-                    );
-                    force_rotate = false;
-                    retry_credentials = Some((
-                        access_token.clone(),
-                        project_id.clone(),
-                        email.clone(),
-                        account_id.clone(),
-                        0,
-                    ));
-                }
-                crate::proxy::pipeline::TerminalNextStep::Rotate => {
-                    crate::proxy::pipeline::rotation::record_attempted_account(
-                        &mut attempted_accounts,
-                        &account_id,
-                        pool_size,
-                        &mut force_rotate,
-                    );
-                    tracing::warn!(
-                        "OpenAI Upstream {} on {} attempt {}/{}, rotating account",
-                        status_code,
-                        email,
-                        attempt + 1,
-                        max_attempts
-                    );
-                }
-                crate::proxy::pipeline::TerminalNextStep::Stop => break,
-            }
+        // [NEW] Apply Client Adapter "let_it_crash" strategy
+        let give_up = attempt > 0 && client_adapter.as_ref().is_some_and(|a| a.let_it_crash());
+        if !give_up && wait_before_retry(status_code, &error_text, attempt, &trace_id).await {
             continue;
         }
-
-        // [FIX session-1M] 上游按 sessionId 在服务端累计会话输入,长工具循环会把累计推过 1M,
-        // 之后该 sessionId 的所有请求都 400 "input token count exceeds ... 1048576"。
-        // 给 (账号, 对话) 的 sessionId 升代并在同账号立即重试 1 次：若仍 400 说明单包物理超限，直接退出。
-        if crate::proxy::pipeline::UpstreamClassification::is_input_token_limit_exceeded(
-            status_code,
-            &error_text,
-        ) && !heal_flags.retried_session_token_limit_bump
-        {
-            heal_flags.retried_session_token_limit_bump = true;
-            let generation = crate::proxy::common::session::bump_session(&account_id, &store_key);
-            tracing::warn!(
-                "[OpenAI] Upstream session token accumulation exceeded 1M on account {}. sessionId bumped to generation {}, retrying once on same account.",
-                email, generation
-            );
-            force_rotate = false;
-            retry_credentials = Some((
-                access_token.clone(),
-                project_id.clone(),
-                email.clone(),
-                account_id.clone(),
-                0,
-            ));
-            continue; // 重试:下一轮 transform 时读取新代数,派生全新 sessionId
-        }
-
-        // 404 等由于模型配置或路径错误的 HTTP 异常，直接报错返回双轨制友好报文，不进行无效轮换；
-        // 端点级/内部网关型 403 与账号无关，保留现有粘性会话。
-        if classification.abandons_sticky_account()
-            && !(status_code == 403
-                && crate::models::account::is_non_account_endpoint_forbidden(&error_text))
-        {
-            token_manager.abandon_session(&affinity_key, &account_id);
-            tracing::debug!(
-                "[OpenAI] Unbound session {} from account {} due to non-retryable error (status {})",
-                affinity_key, email, status_code
-            );
-        }
-        error!(
-            "OpenAI Upstream non-retryable error {} on account {}: {}",
-            status_code, email, error_text
-        );
-        let dual_err = crate::proxy::handlers::common::build_dual_track_error(
-            "openai",
-            status_code,
-            &mapped_model,
-            &error_text,
-        );
-        return Ok((
-            status,
-            [
-                ("X-Account-Email", email.as_str()),
-                ("X-Mapped-Model", mapped_model.as_str()),
-            ],
-            Json(dual_err),
-        )
-            .into_response());
+        error!("OpenAI Upstream error {}: {}", status_code, error_text);
+        break;
     }
 
-    // 所有尝试均失败：仅当全部结构化失败状态均为 429 时返回 429
+    // 所有尝试均失败
     let final_status = failure_statuses.final_status();
-    let headers = crate::proxy::handlers::common::build_token_error_headers(
+    let headers = crate::proxy::handlers::common::build_error_headers(
+        "openai",
         Some(mapped_model.as_str()),
-        last_email.as_deref(),
         &last_error,
     );
 
@@ -4032,14 +3502,8 @@ pub async fn handle_completions(
     let is_codex_style = body.get("input").is_some() || body.get("instructions").is_some();
     let store_response = responses_store_enabled(&body);
 
-    let allowed_accounts = user_identity
-        .as_ref()
-        .and_then(|id| id.allowed_accounts())
-        .cloned();
-
-    // [MODEL GATE] /v1/completions 与 /responses 系列同样必须在选号前完成模型校验：
-    // 不存在 → 404 model not exist；全池无配额 → 502 no quota accounts。
-    // 两者均为网关自答：直接返回，不罚号、不解绑粘性、不进入上游重试。
+    // [MODEL GATE] /v1/completions 与 /responses 系列同样必须先完成模型校验：
+    // 不存在 → 404 model not exist，由网关直接返回，不调用上游。
     // 未携带 model 的请求不在此处拦截（交由协议自身校验）。
     let gated_model = if let Some(requested_model) = body.get("model").and_then(|v| v.as_str()) {
         let protocol = if is_responses_api {
@@ -4047,12 +3511,11 @@ pub async fn handle_completions(
         } else {
             "openai_completions"
         };
-        let gated = match crate::proxy::handlers::common::enforce_model_gate_resolved_scoped(
+        let gated = match crate::proxy::handlers::common::enforce_model_gate(
             &state,
             Some(requested_model),
             protocol,
             upstream_recorder.as_ref().map(|recorder| &recorder.0),
-            allowed_accounts.as_ref(),
         )
         .await
         {
@@ -4062,7 +3525,7 @@ pub async fn handle_completions(
         if let Err(rejection) = crate::proxy::handlers::common::enforce_token_model_access(
             user_identity.as_ref().map(|e| &e.0),
             requested_model,
-            Some(&gated.model),
+            Some(&gated),
             protocol,
             upstream_recorder.as_ref().map(|recorder| &recorder.0),
         ) {
@@ -4782,10 +4245,8 @@ pub async fn handle_completions(
             .map(|identity| identity.token_id.as_str()),
     );
     let store_key = session_scope.store_key.clone();
-    let affinity_key = session_scope.affinity_key.clone();
     openai_req.session_id = Some(store_key.clone());
     let session_id_str = store_key.clone();
-    let client_session_id = session_scope.client_id.clone();
     let signature_session_id_str = session_id_str.clone();
 
     let client_tool_names =
@@ -4804,20 +4265,10 @@ pub async fn handle_completions(
         crate::proxy::pipeline::resolve_thinking_intent(client_switch, effort_hint);
     let route_effort = thinking_intent.routing_effort.as_deref();
     let original_requested_model = openai_req.model.clone();
-    let mapped_model = if let Some(ref gated) = gated_model {
-        openai_req.model = gated.model.clone();
-        crate::proxy::common::model_mapping::finalize_gated_model_route(
-            &openai_req.model,
-            gated.from_custom_route,
-            route_effort,
-        )
-    } else {
-        crate::proxy::common::model_mapping::resolve_model_route_with_effort(
-            &openai_req.model,
-            &*state.custom_mapping.read().await,
-            route_effort,
-        )
-    };
+    if let Some(gated) = gated_model {
+        openai_req.model = gated;
+    }
+    let mapped_model = crate::proxy::acp::route_model(&openai_req.model, route_effort);
     let trace_id = format!("req_{}", chrono::Utc::now().timestamp_subsec_millis());
     if debug_logger::is_enabled(&debug_cfg) {
         if let Some(ledger) = normalized_interaction_ledger {
@@ -4838,27 +4289,13 @@ pub async fn handle_completions(
             .await;
         }
     }
-    let token_manager = state.token_manager.clone();
-
     let assistant_turn_index = openai_req
         .messages
         .iter()
         .filter(|m| m.role == "assistant")
         .count();
 
-    let upstream = state.upstream.clone();
-    let text_scheduler = state.text_scheduler.clone();
-    let mut text_permit: Option<crate::proxy::text_scheduler::TextPermit> = None;
-    let pool_size = token_manager.len();
-    // [FIX #3485] 自适应多账号池与单账号退避最大重试次数 (单账号3次，多账号整池两轮)
-    let max_attempts = crate::proxy::handlers::common::calculate_max_retry_attempts(pool_size);
-
     let mut last_error = String::new();
-    let mut last_email: Option<String> = None;
-    let mut retry_state = RequestRetryState::default();
-    let mut retry_credentials: Option<(String, String, String, String, u64)> = None;
-    let mut attempted_accounts: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
     let mut failure_statuses = FailureStatusTracker::default();
     let mut used_attempts = 0;
 
@@ -4883,17 +4320,15 @@ pub async fn handle_completions(
         .await;
     }
 
-    let mut force_rotate = false;
     let mut retried_without_thinking = false;
     let mut heal_flags = crate::proxy::pipeline::AutoHealFlags::default();
     let mut degraded_gemini_body: Option<Value> = None;
 
-    while let Some(attempt) = next_rotation_attempt(
-        &mut used_attempts,
-        max_attempts,
-        retry_credentials.is_some(),
-    ) {
-        // [Pipeline Terminal] 全局预算耗尽：统一记终态、补 last_error、直接退出轮换
+    while used_attempts < MAX_ATTEMPTS {
+        let attempt = used_attempts;
+        used_attempts += 1;
+
+        // [Pipeline Terminal] 全局预算耗尽：统一记终态、补 last_error、直接退出
         if crate::proxy::pipeline::terminal::gate_exhausted(
             "openai",
             attempt + 1,
@@ -4921,126 +4356,39 @@ pub async fn handle_completions(
             None, // body
         );
 
-        let session_id = Some(affinity_key.as_str());
-
-        let (access_token, project_id, email, account_id, _wait_ms) = if let Some(credentials) =
-            retry_credentials.take()
+        let mut permit = match super::common::acquire_upstream_permit(
+            &state,
+            &config.request_type,
+            &config.final_model,
+        )
+        .await
         {
-            let norm_model =
-                crate::proxy::common::model_mapping::normalize_to_standard_id(&mapped_model)
-                    .unwrap_or_else(|| mapped_model.clone());
-            if let Err(retry_after) = text_scheduler
-                .acquire_retry_rpm_ticket(
-                    &credentials.3,
-                    &norm_model,
-                    std::time::Duration::from_secs(state.request_timeout),
-                )
-                .await
-            {
-                return crate::proxy::handlers::common::build_text_scheduler_saturated_response(
+            Ok(permit) => permit,
+            Err(retry_after) => {
+                return super::common::build_scheduler_saturated_response(
                     if is_responses_api {
                         "responses"
                     } else {
                         "openai"
                     },
                     mapped_model.as_str(),
-                    &format!(
-                        "All accounts reached text scheduler concurrency/RPM limit. Retry after {}s.",
-                        retry_after
-                    ),
                     retry_after,
                 );
             }
-            credentials
-        } else {
-            drop(text_permit.take());
-            match crate::proxy::handlers::common::acquire_text_token_and_permit(
-                &token_manager,
-                &text_scheduler,
-                &config.request_type,
-                force_rotate,
-                session_id,
-                &mapped_model,
-                &attempted_accounts,
-                allowed_accounts.as_ref(),
-                state.request_timeout,
-            )
-            .await
-            {
-                Ok((access_token, project_id, email, account_id, wait_ms, permit)) => {
-                    text_permit = Some(permit);
-                    (access_token, project_id, email, account_id, wait_ms)
-                }
-                Err((_status, e, retry_after)) => {
-                    let protocol = if is_responses_api {
-                        "responses"
-                    } else {
-                        "openai"
-                    };
-                    if let Some(ra) = retry_after {
-                        return crate::proxy::handlers::common::build_text_scheduler_saturated_response(
-                            protocol,
-                            mapped_model.as_str(),
-                            &e,
-                            ra,
-                        );
-                    }
-                    if !failure_statuses.is_empty() {
-                        tracing::warn!(
-                            "[{}] All available accounts attempted or exhausted for this request, breaking retry loop to return upstream error",
-                            trace_id
-                        );
-                        break;
-                    }
-                    return crate::proxy::handlers::common::build_token_error_response(
-                        protocol,
-                        mapped_model.as_str(),
-                        None,
-                        &e,
-                    );
-                }
-            }
         };
 
-        let in_flight_guard = Arc::new(token_manager.acquire_in_flight(&account_id));
-
-        let mapped_model = token_manager
-            .resolve_dynamic_model_for_account(&account_id, &mapped_model)
-            .await;
-
-        last_email = Some(email.clone());
-
-        info!("✓ Using account: {} (type: {})", email, config.request_type);
-
-        let proxy_token = token_manager.get_token_by_id(&account_id);
         let tf_start = std::time::Instant::now();
         let (mut gemini_body, _routed_session, message_count, _prefix_hash) =
             if let Some(body) = degraded_gemini_body.take() {
                 (body, String::new(), 0, String::new())
             } else {
-                let (mut b, r, m, p) = if is_responses_api {
-                    transform_openai_request_with_session(
-                        &openai_req,
-                        &project_id,
-                        &mapped_model,
-                        proxy_token.as_ref(),
-                        &affinity_key,
-                        signature_read_key.as_deref(),
-                        true, // is_responses_api
-                        retried_without_thinking,
-                    )
-                } else {
-                    transform_openai_request_with_session(
-                        &openai_req,
-                        &project_id,
-                        &mapped_model,
-                        proxy_token.as_ref(),
-                        &affinity_key,
-                        None,
-                        false,
-                        retried_without_thinking,
-                    )
-                };
+                let (mut b, r, m, p) = transform_openai_request_with_session(
+                    &openai_req,
+                    &mapped_model,
+                    &store_key,
+                    signature_read_key.as_deref().filter(|_| is_responses_api),
+                    retried_without_thinking,
+                );
                 if heal_flags.retried_with_capacity_promoted {
                     crate::proxy::pipeline::InboundThinkingPipeline::try_promote_to_high_capacity(
                         &mut b,
@@ -5147,10 +4495,6 @@ pub async fn handle_completions(
         } else {
             "generateContent"
         };
-        let query_string = if list_response { Some("alt=sse") } else { None };
-
-        let mut extra_headers = std::collections::HashMap::new();
-        extra_headers.insert("x-session-id".to_string(), client_session_id.clone());
 
         let preceding_turn_anchor = gemini_body
             .get("request")
@@ -5163,134 +4507,25 @@ pub async fn handle_completions(
             crate::proxy::thinking_store::compute_causal_anchor(preceding_turn_anchor.as_ref());
 
         let upstream_req_start = std::time::Instant::now();
-        if let Some(ref mut permit) = text_permit {
-            permit.mark_dispatched();
-        }
-        let call_result = match upstream
-            .call_v1_internal_with_headers(
-                method,
-                &access_token,
-                gemini_body.clone(),
-                query_string,
-                extra_headers.clone(),
-                Some(account_id.as_str()),
-            )
-            .await
-        {
+        permit.mark_dispatched();
+        let call_result = match crate::proxy::upstream::client::call(method, &gemini_body).await {
             Ok(r) => r,
             Err(e) => {
-                last_error = e.clone();
-                // 终态（首字节 / 上传 / 全局预算 / 重放上限）都不是账号故障：
-                // 不冷却、不跨账号重放；判定、状态码与观测统一由 pipeline::terminal 给出。
-                if let Some(handling) = crate::proxy::pipeline::terminal::apply_terminal(
+                crate::proxy::pipeline::terminal::record_call_error(
                     &e,
                     &mut failure_statuses,
                     "openai_responses",
-                    attempt + 1,
-                    max_attempts,
                     upstream_req_start.elapsed().as_secs_f64(),
-                    |err| token_manager.mark_account_transient_failure(&account_id, 30, err),
-                ) {
-                    debug!(
-                        "Codex Request failed on attempt {}/{} (terminal={}): {}",
-                        attempt + 1,
-                        max_attempts,
-                        handling.terminal.as_str(),
-                        crate::proxy::upstream::client::strip_internal_markers(&e)
-                    );
-                    // 终态都不是账号故障：解绑 / 换号 / 原地重放统一由 pipeline 按调度模式裁决。
-                    // CacheFirst 下文本请求绝不解绑 / 换号；Balance 下传输层断连先原地重连一次。
-                    let terminal_plan = retry_state.plan_terminal(
-                        &account_id,
-                        handling.disposition,
-                        token_manager.get_scheduling_mode().await,
-                        config.request_type != "image_gen",
-                    );
-                    if terminal_plan.abandon_sticky_account {
-                        token_manager.abandon_session(&affinity_key, &account_id);
-                        tracing::debug!(
-                            "Unbound session {} from account {} due to terminal {}",
-                            affinity_key,
-                            email,
-                            handling.terminal.as_str()
-                        );
-                    }
-                    match terminal_plan.next {
-                        crate::proxy::pipeline::TerminalNextStep::Stop => break,
-                        crate::proxy::pipeline::TerminalNextStep::RetrySameAccount => {
-                            tracing::info!(
-                                "Upstream terminal {} on account {} (attempt {}/{}): keeping session {} bound and retrying the same account in-place to preserve KV cache",
-                                handling.terminal.as_str(),
-                                email,
-                                attempt + 1,
-                                max_attempts,
-                                affinity_key
-                            );
-                            retry_credentials = Some((
-                                access_token.clone(),
-                                project_id.clone(),
-                                email.clone(),
-                                account_id.clone(),
-                                0,
-                            ));
-                            continue;
-                        }
-                        crate::proxy::pipeline::TerminalNextStep::Rotate => {}
-                    }
-                    crate::proxy::pipeline::rotation::record_attempted_account(
-                        &mut attempted_accounts,
-                        &account_id,
-                        pool_size,
-                        &mut force_rotate,
-                    );
-                    continue;
-                }
-
-                // [Gateway Self-Answer Guard] 模型不存在 / 无可用账号：不罚号、不轮换
-                if let Some((status, reason)) =
-                    crate::proxy::common::model_gate::self_answer_disposition(&e)
-                {
-                    failure_statuses.record(status);
-                    last_error = reason.to_string();
-                    break;
-                }
-
-                // 非终态（连接失败 / 调度异常）：冷却该账号并继续轮换
-                failure_statuses.record(StatusCode::BAD_GATEWAY);
-                token_manager.mark_account_transient_failure(&account_id, 30, &e);
-                crate::proxy::pipeline::rotation::record_attempted_account(
-                    &mut attempted_accounts,
-                    &account_id,
-                    pool_size,
-                    &mut force_rotate,
                 );
-                debug!(
-                    "Codex Request failed on attempt {}/{}: {}",
-                    attempt + 1,
-                    max_attempts,
-                    e
-                );
-                continue;
+                last_error = e;
+                break;
             }
         };
 
         let effective_attempt_start = call_result.effective_attempt_start;
-        let mut fallback_attempts = call_result.fallback_attempts.clone();
-        let fallback_overhead_ms = call_result.fallback_overhead_s() * 1000.0;
-        let attempts_b64 =
-            crate::proxy::handlers::common::encode_attempts_header(&fallback_attempts);
-
         let response = call_result.response;
-        let upstream_url = response.url().to_string();
         let status = response.status();
         if status.is_success() {
-            let track_image_success = config.request_type == "image_gen";
-            if !track_image_success {
-                token_manager.commit_session(&affinity_key, &account_id);
-                // [智能限流] 请求成功，重置该账号的连续失败计数
-                token_manager.mark_account_success(&account_id);
-            }
-
             if list_response {
                 use axum::body::Body;
                 use axum::response::Response;
@@ -5305,7 +4540,6 @@ pub async fn handle_completions(
                     "request_type": config.request_type,
                     "attempt": attempt,
                     "status": status.as_u16(),
-                    "upstream_url": upstream_url,
                 });
                 let gemini_stream = debug_logger::wrap_stream_with_debug(
                     Box::pin(response.bytes_stream()),
@@ -5317,13 +4551,8 @@ pub async fn handle_completions(
 
                 // [Auto-Heal] 纯思考空回复流式自愈门禁 (Pipeline First)
                 let auto_heal_ctx = crate::proxy::pipeline::auto_heal::ThinkingAutoHealContext {
-                    upstream: upstream.clone(),
                     method: "streamGenerateContent",
-                    access_token: access_token.clone(),
                     original_body: gemini_body.clone(),
-                    query_string: Some("alt=sse"),
-                    extra_headers: extra_headers.clone(),
-                    account_id: Some(account_id.clone()),
                     trace_id: trace_id.clone(),
                     budget: crate::proxy::pipeline::budget::current(),
                 };
@@ -5332,25 +4561,6 @@ pub async fn handle_completions(
                         Box::pin(gemini_stream),
                         auto_heal_ctx,
                     );
-                let qos_is_thinking = crate::proxy::pipeline::qos::payload_enables_thinking(
-                    &gemini_body,
-                    Some(&mapped_model),
-                ) || openai_req.thinking.is_some()
-                    || openai_req.reasoning.is_some()
-                    || openai_req.reasoning_effort.is_some();
-                let qos_tracker =
-                    std::sync::Arc::new(crate::proxy::pipeline::qos::QosAttemptTracker::new(
-                        token_manager.clone(),
-                        account_id.clone(),
-                        Some(affinity_key.clone()),
-                        qos_is_thinking,
-                        Some(estimated_input_tokens),
-                    ));
-                let gemini_stream = crate::proxy::pipeline::qos::wrap_gemini_stream_with_qos_usage(
-                    gemini_stream,
-                    qos_tracker.clone(),
-                );
-
                 // DECISION: Which stream to create?
                 // If client wants stream: give them what they asked (Legacy/Codex SSE).
                 // If forced stream: use Chat SSE + Collector, because our collector works on Chat format
@@ -5394,11 +4604,9 @@ pub async fn handle_completions(
                     // 负责首字宽限与心跳保活，不再阻塞等待首包（与 Claude / Gemini 同构）。
                     headers_ms = effective_attempt_start.elapsed().as_micros() as f64 / 1000.0;
                     ttft_ms = crate::proxy::pipeline::stream_peek::TTFT_UNKNOWN_MS;
-                    // [QoS] Responses 流式与 chat 同口径：首个真实数据块触发 Phase 1，流尾 usageMetadata 完成 Phase 2 核销
                     let ttft_seen = std::sync::Arc::new(std::sync::OnceLock::<f64>::new());
                     let ttft_seen_cb = ttft_seen.clone();
                     let ttft_start = effective_attempt_start;
-                    let qos_tracker_cb = qos_tracker.clone();
                     let combined_stream =
                         crate::proxy::pipeline::stream_peek::wrap_stream_with_ttft_probe(
                             openai_stream,
@@ -5411,7 +4619,6 @@ pub async fn handle_completions(
                             },
                             move |ttft| {
                                 let _ = ttft_seen_cb.set(ttft);
-                                qos_tracker_cb.on_first_byte(ttft);
                             },
                         );
                     let converted_meta = json!({
@@ -5424,7 +4631,6 @@ pub async fn handle_completions(
                         "request_type": config.request_type,
                         "attempt": attempt,
                         "status": status.as_u16(),
-                        "upstream_url": upstream_url,
                     });
                     let combined_stream = debug_logger::wrap_stream_with_debug(
                         Box::pin(combined_stream),
@@ -5463,9 +4669,9 @@ pub async fn handle_completions(
                             }
                         });
                     }
-                    let in_flight_guard_for_stream = Arc::clone(&in_flight_guard);
                     let combined_stream = async_stream::stream! {
-                        let _in_flight = in_flight_guard_for_stream;
+                        // 许可随流一起释放，流未结束前始终占用并发名额
+                        let _permit = permit;
                         let mut s = Box::pin(combined_stream);
                         while let Some(item) = s.next().await {
                             yield item;
@@ -5475,7 +4681,6 @@ pub async fn handle_completions(
                         .header("Content-Type", "text/event-stream")
                         .header("Cache-Control", "no-cache")
                         .header("Connection", "keep-alive")
-                        .header("X-Account-Email", &email)
                         .header("X-Mapped-Model", &mapped_model)
                         .header("X-Upstream-Model", config.final_model.as_str())
                         .header("X-Session-Id", &session_scope.client_id)
@@ -5486,8 +4691,6 @@ pub async fn handle_completions(
                             think_fill_ms,
                             ttft_ms,
                             headers_ms,
-                            fallback_overhead_ms,
-                            attempts_b64.as_deref().unwrap_or(""),
                         ))
                         .body(Body::from_stream(combined_stream))
                         .unwrap()
@@ -5515,9 +4718,9 @@ pub async fn handle_completions(
                     );
 
                     // [Pipeline StreamPeek] 内部强制流（非流式客户端）：返回前仍需首包，
-                    // 统一走 pipeline::stream_peek；超时属于时间问题（不跨账号重放），其余错误仍可换号。
+                    // 统一走 pipeline::stream_peek；超时直接返回，其余错误重试。
                     headers_ms = effective_attempt_start.elapsed().as_micros() as f64 / 1000.0;
-                    let is_thinking = crate::proxy::pipeline::qos::payload_enables_thinking(
+                    let is_thinking = crate::proxy::pipeline::stream_peek::payload_enables_thinking(
                         &gemini_body,
                         Some(&mapped_model),
                     ) || openai_req.thinking.is_some()
@@ -5551,18 +4754,6 @@ pub async fn handle_completions(
                             } => {
                                 ttft_ms =
                                     effective_attempt_start.elapsed().as_micros() as f64 / 1000.0;
-                                // 非流式 Responses：首块触发 Phase 1，后续收集流尾 usageMetadata 完成 Phase 2 核销
-                                qos_tracker.on_first_byte(ttft_ms);
-                                if let Some(effective_item) =
-                                    fallback_attempts.iter_mut().find(|a| a.is_effective)
-                                {
-                                    effective_item.duration_s = ttft_ms / 1000.0;
-                                }
-                                let _ = crate::proxy::monitor::CURRENT_UPSTREAM_CAPTURE.try_with(
-                                    |holder| {
-                                        holder.set_attempts(fallback_attempts.clone());
-                                    },
-                                );
                                 bytes
                             }
                             crate::proxy::pipeline::stream_peek::PeekOutcome::Timeout {
@@ -5581,7 +4772,6 @@ pub async fn handle_completions(
                                 ..
                             } => {
                                 last_error = "Error event in internal stream".to_string();
-                                force_rotate = true;
                                 failure_statuses.record(StatusCode::BAD_GATEWAY);
                                 continue;
                             }
@@ -5590,13 +4780,11 @@ pub async fn handle_completions(
                                 ..
                             } => {
                                 last_error = format!("Internal stream error: {}", error);
-                                force_rotate = true;
                                 failure_statuses.record(StatusCode::BAD_GATEWAY);
                                 continue;
                             }
                             crate::proxy::pipeline::stream_peek::PeekOutcome::Eof { .. } => {
                                 last_error = "Empty internal stream".to_string();
-                                force_rotate = true;
                                 failure_statuses.record(StatusCode::BAD_GATEWAY);
                                 continue;
                             }
@@ -5615,7 +4803,6 @@ pub async fn handle_completions(
                         "request_type": config.request_type,
                         "attempt": attempt,
                         "status": status.as_u16(),
-                        "upstream_url": upstream_url,
                     });
                     let combined_stream = debug_logger::wrap_stream_with_debug(
                         Box::pin(combined_stream),
@@ -5682,7 +4869,6 @@ pub async fn handle_completions(
                                 return Response::builder()
                                     .status(StatusCode::OK)
                                     .header("Content-Type", "application/json")
-                                    .header("X-Account-Email", email.as_str())
                                     .header("X-Mapped-Model", mapped_model.as_str())
                                     .header("X-Upstream-Model", config.final_model.as_str())
                                     .header("X-Session-Id", session_scope.client_id.as_str())
@@ -5696,8 +4882,6 @@ pub async fn handle_completions(
                                         think_fill_ms,
                                         ttft_ms,
                                         headers_ms,
-                                        fallback_overhead_ms,
-                                        attempts_b64.as_deref().unwrap_or(""),
                                     ))
                                     .body(Body::from(
                                         serde_json::to_string(&resp).unwrap_or_default(),
@@ -5762,7 +4946,6 @@ pub async fn handle_completions(
                             return Response::builder()
                                 .status(StatusCode::OK)
                                 .header("Content-Type", "application/json")
-                                .header("X-Account-Email", email.as_str())
                                 .header("X-Mapped-Model", mapped_model.as_str())
                                 .header("X-Upstream-Model", config.final_model.as_str())
                                 .header("X-Session-Id", session_scope.client_id.as_str())
@@ -5776,8 +4959,6 @@ pub async fn handle_completions(
                                     think_fill_ms,
                                     ttft_ms,
                                     headers_ms,
-                                    fallback_overhead_ms,
-                                    attempts_b64.as_deref().unwrap_or(""),
                                 ))
                                 .body(Body::from(
                                     serde_json::to_string(&legacy_resp).unwrap_or_default(),
@@ -5802,12 +4983,6 @@ pub async fn handle_completions(
             if ttft_ms < 0.0 {
                 ttft_ms = headers_ms;
             }
-            if let Some(effective_item) = fallback_attempts.iter_mut().find(|a| a.is_effective) {
-                effective_item.duration_s = headers_ms / 1000.0;
-            }
-            let _ = crate::proxy::monitor::CURRENT_UPSTREAM_CAPTURE.try_with(|holder| {
-                holder.set_attempts(fallback_attempts.clone());
-            });
             let gemini_resp: Value = match response.json().await {
                 Ok(json) => json,
                 Err(e) => {
@@ -5866,19 +5041,16 @@ pub async fn handle_completions(
                 return Response::builder()
                     .status(StatusCode::OK)
                     .header("Content-Type", "application/json")
-                    .header("X-Account-Email", email.as_str())
                     .header("X-Mapped-Model", mapped_model.as_str())
                     .header("X-Upstream-Model", config.final_model.as_str())
                     .header("X-Session-Id", session_scope.client_id.as_str())
                     .header("X-Antigravity-Session-Id", session_scope.client_id.as_str())
-                    .timing_core(&TimingHeaders::new(
+                    .timing(&TimingHeaders::new(
                         clean_ms,
                         norm_ms,
                         think_fill_ms,
                         ttft_ms,
                         headers_ms,
-                        0.0,
-                        "",
                     ))
                     .body(Body::from(serde_json::to_string(&resp).unwrap_or_default()))
                     .unwrap()
@@ -5929,19 +5101,16 @@ pub async fn handle_completions(
             return Response::builder()
                 .status(StatusCode::OK)
                 .header("Content-Type", "application/json")
-                .header("X-Account-Email", email.as_str())
                 .header("X-Mapped-Model", mapped_model.as_str())
                 .header("X-Upstream-Model", config.final_model.as_str())
                 .header("X-Session-Id", session_scope.client_id.as_str())
                 .header("X-Antigravity-Session-Id", session_scope.client_id.as_str())
-                .timing_core(&TimingHeaders::new(
+                .timing(&TimingHeaders::new(
                     clean_ms,
                     norm_ms,
                     think_fill_ms,
                     ttft_ms,
                     headers_ms,
-                    0.0,
-                    "",
                 ))
                 .body(Body::from(
                     serde_json::to_string(&legacy_resp).unwrap_or_default(),
@@ -5977,45 +5146,7 @@ pub async fn handle_completions(
             retry_after.as_deref(),
         );
 
-        if is_responses_api
-            && crate::proxy::pipeline::UpstreamClassification::is_structured_validation_challenge(
-                status_code,
-                &error_text,
-            )
-        {
-            let block_until = chrono::Utc::now().timestamp() + 10 * 60;
-            if let Err(error) = token_manager
-                .set_validation_block_public(&account_id, block_until, &error_text)
-                .await
-            {
-                tracing::error!(%error, "Failed to persist upstream account validation challenge");
-            }
-        }
-
-        // [FIX session-1M / #4024] 上游按 sessionId 在服务端累计会话输入，最多升代同账号重试 1 次
-        if crate::proxy::pipeline::UpstreamClassification::is_input_token_limit_exceeded(
-            status_code,
-            &error_text,
-        ) && !heal_flags.retried_session_token_limit_bump
-        {
-            heal_flags.retried_session_token_limit_bump = true;
-            let generation = crate::proxy::common::session::bump_session(&account_id, &store_key);
-            tracing::warn!(
-                "[OpenAI-Responses] Upstream session token accumulation exceeded 1M on account {}. sessionId bumped to generation {}, retrying once on same account.",
-                email, generation
-            );
-            force_rotate = false;
-            retry_credentials = Some((
-                access_token.clone(),
-                project_id.clone(),
-                email.clone(),
-                account_id.clone(),
-                0,
-            ));
-            continue;
-        }
-
-        // [Pipeline Auto-Heal] 503 过载 / 400 tool_choice 冲突 / 400 损坏图片：统一在同一账号原地修复重试
+        // [Pipeline Auto-Heal] 503 过载 / 400 tool_choice 冲突 / 400 损坏图片：修复后立即重发，不占用重试次数
         if let Some(heal) = crate::proxy::pipeline::try_auto_heal(
             &classification,
             status_code,
@@ -6024,28 +5155,28 @@ pub async fn handle_completions(
             &mut degraded_gemini_body,
             &mut heal_flags,
         ) {
-            force_rotate = false;
+            used_attempts -= 1;
             crate::proxy::stage_trace::StageTrace::alert_current(
                 "self_heal",
                 format!(
-                    "protocol=openai_responses kind={} status={} account={}",
-                    heal.kind, status_code, email
+                    "protocol=openai_responses kind={} status={}",
+                    heal.kind, status_code
                 ),
             );
             tokio::time::sleep(std::time::Duration::from_millis(heal.delay_ms)).await;
             continue;
         }
 
-        // [FIX Signature] 400 思考签名无效：清库 + 流水线去签名，同账号原地重试
+        // [FIX Signature] 400 思考签名无效：清库 + 流水线去签名，立即重发
         if classification.is_thought_signature_error() {
             if !retried_without_thinking {
                 retried_without_thinking = true;
                 tracing::warn!(
-                    "[{}] Pipeline: Thinking signature error detected on upstream (HTTP {}). Purging corrupted signatures and retrying on same account.",
+                    "[{}] Pipeline: Thinking signature error detected on upstream (HTTP {}). Purging corrupted signatures and retrying.",
                     trace_id, status_code
                 );
                 session_scope.purge_signatures(&mapped_model);
-                force_rotate = false;
+                used_attempts -= 1;
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 continue;
             } else {
@@ -6059,145 +5190,12 @@ pub async fn handle_completions(
         // [FIX Corrupted Image] 已由 `pipeline::auto_heal::try_auto_heal` 统一处理（见上）
 
         if classification.is_model_not_found() {
-            // [Pipeline Policy] UA 门禁短路 + 单模型临时熔断 + 是否换号的决策已下沉（与 chat 路径同构）
-            let custom_ua = state.upstream.get_user_agent_override().await;
-            let can_rotate = crate::proxy::pipeline::policy::apply_model_not_found_with_ua(
-                &mapped_model,
-                status_code,
-                &error_text,
-                custom_ua.as_deref(),
-                attempt,
-                pool_size,
-                || token_manager.mark_model_unsupported(&account_id, &mapped_model, Some(900)),
-            );
-            if can_rotate {
-                token_manager.abandon_session(&affinity_key, &account_id);
-                tracing::warn!(
-                    "[{}] 上游报错模型不可用 (HTTP {})，已标记账号 {} 对模型 [{}] 临时熔断，继续换号重试 ({}/{})...",
-                    trace_id, status_code, email, mapped_model, attempt, pool_size
-                );
-                force_rotate = true;
-                continue;
-            }
             tracing::warn!(
-                "[{}] Pipeline: Target model [{}] not found on upstream (HTTP {}). Pool exhausted without account-level lockout.",
-                trace_id, mapped_model, status_code
+                "[{}] Target model [{}] not found on upstream (HTTP {})",
+                trace_id,
+                mapped_model,
+                status_code
             );
-            let protocol = if is_responses_api {
-                "responses"
-            } else {
-                "openai"
-            };
-            let dual_err = crate::proxy::handlers::common::build_dual_track_error_with_ua(
-                protocol,
-                status_code,
-                &mapped_model,
-                &error_text,
-                custom_ua.as_deref(),
-            );
-            return Response::builder()
-                .status(StatusCode::from_u16(status_code).unwrap_or(StatusCode::NOT_FOUND))
-                .header("X-Account-Email", email.as_str())
-                .header("X-Mapped-Model", mapped_model.as_str())
-                .body(Body::from(
-                    serde_json::to_string(&dual_err).unwrap_or_default(),
-                ))
-                .unwrap()
-                .into_response();
-        }
-
-        if classification.should_lock_account_on_attempt(
-            status_code,
-            &error_text,
-            retry_after.as_deref(),
-            attempt,
-        ) {
-            let needs_quota_refresh = token_manager
-                .mark_rate_limited_fast(
-                    &email,
-                    status_code,
-                    retry_after.as_deref(),
-                    &error_text,
-                    Some(&mapped_model),
-                )
-                .await;
-            if needs_quota_refresh {
-                token_manager
-                    .refresh_quota_lock_after_fast_mark(&email, Some(&mapped_model))
-                    .await;
-            }
-        }
-
-        let sticky_cfg = token_manager.get_sticky_config().await;
-        let allow_grace =
-            crate::proxy::pipeline::rotation::scheduling_allows_grace(sticky_cfg.mode, pool_size);
-        let http_plan = retry_state.plan_http_retry(
-            &account_id,
-            status_code,
-            &error_text,
-            retry_after.as_deref(),
-            false,
-            attempt,
-            pool_size,
-            sticky_cfg.mode,
-            config.request_type != "image_gen",
-            sticky_cfg.max_wait_seconds,
-            allow_grace,
-            &classification,
-        );
-
-        if http_plan.abandon_sticky_account {
-            token_manager.abandon_session(&affinity_key, &account_id);
-        }
-
-        // 执行退避
-        if apply_retry_strategy(
-            http_plan.strategy.clone(),
-            attempt,
-            max_attempts,
-            status_code,
-            &trace_id,
-        )
-        .await
-        {
-            match http_plan.next {
-                crate::proxy::pipeline::TerminalNextStep::RetrySameAccount => {
-                    debug!(
-                        "[{}] Keeping same account {} for status {} (CacheFirst/Grace in-place retry)",
-                        trace_id, email, status_code
-                    );
-                    force_rotate = false;
-                    retry_credentials = Some((
-                        access_token.clone(),
-                        project_id.clone(),
-                        email.clone(),
-                        account_id.clone(),
-                        0,
-                    ));
-                }
-                crate::proxy::pipeline::TerminalNextStep::Rotate => {
-                    crate::proxy::pipeline::rotation::record_attempted_account(
-                        &mut attempted_accounts,
-                        &account_id,
-                        pool_size,
-                        &mut force_rotate,
-                    );
-                }
-                crate::proxy::pipeline::TerminalNextStep::Stop => break,
-            }
-            continue;
-        } else {
-            // 不可重试；端点级/内部网关型 403 与账号无关，保留现有粘性会话
-            if classification.abandons_sticky_account()
-                && !(status_code == 403
-                    && crate::models::account::is_non_account_endpoint_forbidden(&error_text))
-            {
-                token_manager.abandon_session(&affinity_key, &account_id);
-                tracing::debug!(
-                    "[OpenAI] Unbound session {} from account {} due to non-retryable error (status {})",
-                    affinity_key, email, status_code
-                );
-            }
             let protocol = if is_responses_api {
                 "responses"
             } else {
@@ -6209,23 +5207,26 @@ pub async fn handle_completions(
                 &mapped_model,
                 &error_text,
             );
-            return (
-                status,
-                [
-                    ("X-Account-Email", email.as_str()),
-                    ("X-Mapped-Model", mapped_model.as_str()),
-                ],
-                axum::Json(dual_err),
-            )
+            return Response::builder()
+                .status(StatusCode::from_u16(status_code).unwrap_or(StatusCode::NOT_FOUND))
+                .header("X-Mapped-Model", mapped_model.as_str())
+                .body(Body::from(
+                    serde_json::to_string(&dual_err).unwrap_or_default(),
+                ))
+                .unwrap()
                 .into_response();
+        }
+
+        if !wait_before_retry(status_code, &error_text, attempt, &trace_id).await {
+            break;
         }
     }
 
     // 所有尝试均失败
     let final_status = failure_statuses.final_status();
-    let headers = crate::proxy::handlers::common::build_token_error_headers(
+    let headers = crate::proxy::handlers::common::build_error_headers(
+        "openai",
         Some(mapped_model.as_str()),
-        last_email.as_deref(),
         &last_error,
     );
     let protocol = if is_responses_api {
@@ -6299,8 +5300,8 @@ pub async fn handle_props(
 pub async fn handle_version() -> impl IntoResponse {
     let resp = json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "app": "antigravity-tools",
-        "name": "antigravity-tools"
+        "app": "agy-acp",
+        "name": "agy-acp"
     });
 
     (StatusCode::OK, Json(resp))
@@ -6357,7 +5358,7 @@ pub async fn handle_list_models(
         axum::extract::Extension<crate::proxy::middleware::auth::UserTokenIdentity>,
     >,
 ) -> impl IntoResponse {
-    let entries = crate::proxy::handlers::common::collect_model_list_entries_scoped(
+    let entries = crate::proxy::handlers::common::collect_model_list_entries(
         &state,
         user_identity.as_ref().map(|e| &e.0),
     )
@@ -6379,17 +5380,12 @@ pub async fn handle_retrieve_model(
         axum::extract::Extension<crate::proxy::middleware::auth::UserTokenIdentity>,
     >,
 ) -> impl IntoResponse {
-    use crate::proxy::common::model_mapping::{
-        find_dynamic_model, get_all_dynamic_models_metadata,
-    };
-
     // [MODEL GATE] GET /v1/models/:model 探测端点同样接入门禁（含已下线模型族 404）
-    let gated_model = match crate::proxy::handlers::common::enforce_model_gate_scoped(
+    let gated_model = match crate::proxy::handlers::common::enforce_model_gate(
         &state,
         Some(model.as_str()),
         "openai",
         None,
-        user_identity.as_ref().and_then(|id| id.allowed_accounts()),
     )
     .await
     {
@@ -6406,69 +5402,10 @@ pub async fn handle_retrieve_model(
         return rejection;
     }
 
-    let only_raw = *state.only_raw_quota_models.read().await;
-    let resolved_id = if let Some(matched_id) = find_dynamic_model(
-        &state.custom_mapping,
-        Some(&state.token_manager),
-        only_raw,
-        &model,
-    )
-    .await
+    if let Some(entry) = crate::proxy::handlers::common::find_model_list_entry(&state, &model).await
     {
-        Some(matched_id)
-    } else if crate::models::official_model::OfficialModelCatalog::get(&model).is_some() {
-        Some(model.clone())
-    } else {
-        None
-    };
-
-    if let Some(matched_id) = resolved_id {
-        let (fallback_ctx, fallback_out) = resolve_model_token_limits(&matched_id);
-        let metadata_map = get_all_dynamic_models_metadata(
-            &state.custom_mapping,
-            Some(&state.token_manager),
-            only_raw,
-        )
-        .await;
-
-        let meta = metadata_map
-            .get(&matched_id)
-            .or_else(|| metadata_map.get(&matched_id.to_lowercase()));
-        let ctx_len = meta
-            .and_then(|m| m.max_tokens)
-            .map(|v| v as i64)
-            .unwrap_or(fallback_ctx);
-        let out_len = meta
-            .and_then(|m| m.max_output_tokens)
-            .map(|v| v as i64)
-            .unwrap_or(fallback_out);
-
-        let mut obj = json!({
-            "id": matched_id,
-            "object": "model",
-            "created": 1706745600,
-            "owned_by": "antigravity",
-            "context_length": ctx_len,
-            "max_context_length": ctx_len,
-            "max_input_tokens": ctx_len,
-            "max_model_len": ctx_len,
-            "max_tokens": ctx_len,
-            "input_token_limit": ctx_len,
-            "max_completion_tokens": out_len,
-            "max_output_tokens": out_len,
-            "output_token_limit": out_len,
-        });
-        if let Some(m) = meta {
-            if let Ok(serde_json::Value::Object(map)) = serde_json::to_value(m) {
-                if let Some(target) = obj.as_object_mut() {
-                    for (k, v) in map {
-                        target.insert(k, v);
-                    }
-                }
-            }
-        }
-
-        (StatusCode::OK, Json(obj)).into_response()
+        let mut objects = crate::proxy::handlers::common::openai_style_model_objects(vec![entry]);
+        (StatusCode::OK, Json(objects.remove(0))).into_response()
     } else {
         (
             StatusCode::NOT_FOUND,
@@ -6500,9 +5437,6 @@ pub async fn handle_chat_redirection(
 
 async fn intercept_chat_to_image(
     state: AppState,
-    headers: HeaderMap,
-    tenant_id: Option<String>,
-    allowed_accounts: Option<std::collections::HashSet<String>>,
     body: Value,
     model_name: &str,
 ) -> Result<Response, (StatusCode, String)> {
@@ -6545,10 +5479,8 @@ async fn intercept_chat_to_image(
         "response_format": "url"
     });
 
-    match handle_images_generations_internal(state, headers, tenant_id, allowed_accounts, img_req)
-        .await
-    {
-        Ok((email, img_res)) => {
+    match handle_images_generations_internal(state, img_req).await {
+        Ok(img_res) => {
             // Extract URL
             let mut img_markdown = String::new();
             if let Some(data) = img_res.get("data").and_then(|v| v.as_array()) {
@@ -6604,7 +5536,6 @@ async fn intercept_chat_to_image(
                 Ok(Response::builder()
                     .header("Content-Type", "text/event-stream")
                     .header("Cache-Control", "no-cache")
-                    .header("X-Account-Email", email)
                     .body(body)
                     .unwrap())
             } else {
@@ -6624,21 +5555,15 @@ async fn intercept_chat_to_image(
                     "usage": { "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0 }
                 });
 
-                Ok((
-                    StatusCode::OK,
-                    [("X-Account-Email", email.as_str())],
-                    Json(resp),
-                )
-                    .into_response())
+                Ok(Json(resp).into_response())
             }
         }
-        Err((status, msg, _email)) => Err((status, msg)),
+        Err(error) => Err(error),
     }
 }
 
 pub async fn handle_images_generations(
     State(state): State<AppState>,
-    headers: HeaderMap,
     user_identity: Option<
         axum::extract::Extension<crate::proxy::middleware::auth::UserTokenIdentity>,
     >,
@@ -6659,75 +5584,31 @@ pub async fn handle_images_generations(
         return Ok(rejection);
     }
 
-    match handle_images_generations_internal(
-        state,
-        headers,
-        user_identity
-            .as_ref()
-            .map(|identity| identity.token_id.clone()),
-        user_identity
-            .as_ref()
-            .and_then(|id| id.allowed_accounts())
-            .cloned(),
-        body,
-    )
-    .await
-    {
-        Ok((email_header, openai_response)) => Ok((
-            StatusCode::OK,
-            [("X-Account-Email", email_header.as_str())],
-            Json(openai_response),
-        )
-            .into_response()),
-        // Attach the attempted account to error responses too, so the traffic log shows
-        // which account the failed (e.g. 502/503) image request used.
-        Err((status, msg, email_opt)) => {
-            let email = email_opt.unwrap_or_default();
-            Ok((status, [("X-Account-Email", email)], msg).into_response())
-        }
-    }
+    handle_images_generations_internal(state, body)
+        .await
+        .map(|response| Json(response).into_response())
 }
 
 pub async fn handle_images_generations_internal(
     state: AppState,
-    headers: HeaderMap,
-    tenant_id: Option<String>,
-    allowed_accounts: Option<std::collections::HashSet<String>>,
     body: Value,
-) -> Result<(String, Value), (StatusCode, String, Option<String>)> {
+) -> Result<Value, (StatusCode, String)> {
     // 1. 解析请求参数
     let prompt = body.get("prompt").and_then(|v| v.as_str()).ok_or((
         StatusCode::BAD_REQUEST,
         "Missing 'prompt' field".to_string(),
-        None,
     ))?;
-    let affinity_key = crate::proxy::thinking_store::SessionScope::resolve(
-        &headers,
-        Some(&body),
-        None,
-        prompt,
-        tenant_id.as_deref(),
-    )
-    .affinity_key;
-
     let model = body
         .get("model")
         .and_then(|v| v.as_str())
         .unwrap_or("gemini-3.1-flash-image");
 
-    // [MODEL GATE] 生图入口做存在性校验（不做整池配额检查，避免与文本配额桶误杀）：
-    // 不存在 / 已下线 → 404 model not exist，属于网关自答，不进入选号与账号惩罚。
-    if let Some((status, reason)) =
-        crate::proxy::common::model_gate::gate_inbound_model_exists_scoped(
-            Some(model),
-            &state.custom_mapping,
-            &state.token_manager,
-            allowed_accounts.as_ref(),
-        )
+    // [MODEL GATE] 不存在 / 已下线的模型由网关直接返回 404，不调用上游。
+    if crate::proxy::common::model_gate::gate_inbound_model(Some(model), &state.custom_mapping)
         .await
-        .rejection()
+        == ModelGate::NotFound
     {
-        return Err((status, reason.to_string(), None));
+        return Err((StatusCode::NOT_FOUND, MODEL_NOT_EXIST.to_string()));
     }
 
     let n = body.get("n").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
@@ -6741,8 +5622,8 @@ pub async fn handle_images_generations_internal(
 
     let quality = body.get("quality").and_then(|v| v.as_str());
 
-    let image_size = generation_image_size_param(&body)
-        .map_err(|message| (StatusCode::BAD_REQUEST, message, None))?;
+    let image_size =
+        generation_image_size_param(&body).map_err(|message| (StatusCode::BAD_REQUEST, message))?;
 
     let style = body
         .get("style")
@@ -6752,7 +5633,7 @@ pub async fn handle_images_generations_internal(
     // Canvas compatibility extension: OpenAI's standard generations endpoint does not define
     // this top-level field. Accept only inline data:image URLs and never fetch remote URLs.
     let input_images = parse_generation_input_images(body.get("image"))
-        .map_err(|message| (StatusCode::BAD_REQUEST, message, None))?;
+        .map_err(|message| (StatusCode::BAD_REQUEST, message))?;
 
     info!(
         model = model,
@@ -6769,7 +5650,7 @@ pub async fn handle_images_generations_internal(
         crate::proxy::mappers::common_utils::try_parse_image_config_with_params(
             model, size, quality, image_size,
         )
-        .map_err(|message| (StatusCode::BAD_REQUEST, message, None))?;
+        .map_err(|message| (StatusCode::BAD_REQUEST, message))?;
 
     // 3. Prompt Enhancement（保留原有逻辑）
     let mut final_prompt = prompt.to_string();
@@ -6783,483 +5664,29 @@ pub async fn handle_images_generations_internal(
     }
     let contents_parts = build_image_contents(final_prompt, &input_images, None);
 
-    // 4. 并发发送请求
-    // 注意：不再在外部获取 Token，而是移入 Task 内部并在重试时获取
-    let upstream = state.upstream.clone();
-    let text_scheduler = state.text_scheduler.clone();
-    let mut text_permit: Option<crate::proxy::text_scheduler::TextPermit> = None;
-    let token_manager = state.token_manager.clone();
-    let image_scheduler = state.image_scheduler.clone();
-    let text_scheduler = state.text_scheduler.clone();
-    let request_timeout = state.request_timeout;
-    let max_pool_size = token_manager.len();
-    // [FIX #3485] 自适应多账号池与单账号退避最大重试次数 (单账号3次，多账号整池两轮)
-    let max_attempts = crate::proxy::handlers::common::calculate_max_retry_attempts(max_pool_size);
-
-    // [Pipeline Budget] JoinSet 子任务不会继承 task_local：在 spawn 前捕获请求上下文，
-    // 并在子任务内恢复，否则图片链路既没有 270s 总预算，也不会被大 body 重放护栏计数。
-    let request_budget = crate::proxy::pipeline::budget::current();
-
-    let mut tasks = JoinSet::new();
-
-    // Track the last account actually attempted, so error responses (502/503) can be
-    // attributed to an account in the traffic log instead of showing "(none)".
-    let attempted_account = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
-
-    for _ in 0..n {
-        let upstream = upstream.clone();
-        let token_manager = token_manager.clone();
-        let request_budget = request_budget.as_ref().map(|ctx| ctx.fork());
-        let contents_parts = contents_parts.clone();
-        let image_config = image_config.clone(); // 使用解析后的完整配置
-        let _response_format = response_format.to_string();
-
-        let model_to_use = clean_model_name.clone();
-        let attempted_account = attempted_account.clone();
-        let image_scheduler = image_scheduler.clone();
-        let affinity_key = affinity_key.clone();
-        let allowed_accounts = allowed_accounts.clone();
-
-        tasks.spawn(async move {
-            let mut image_permit = None;
-    let mut text_permit: Option<crate::proxy::text_scheduler::TextPermit> = None;
-            let mut last_error = String::new();
-            let mut force_rotate = false;
-            let mut retry_state = RequestRetryState::default();
-            let mut retry_credentials: Option<(String, String, String, String, u64)> = None;
-            let mut failure_statuses = FailureStatusTracker::default();
-            let mut used_attempts = 0;
-
-            while let Some(attempt) = next_rotation_attempt(
-                &mut used_attempts,
-                max_attempts,
-                retry_credentials.is_some(),
-            ) {
-                if crate::proxy::pipeline::terminal::gate_exhausted(
-                    "openai_images",
-                    attempt + 1,
-                    &mut failure_statuses,
-                    &mut last_error,
-                ) {
-                    break;
-                }
-                let (access_token, project_id, email, account_id, _wait_ms) =
-                    if let Some(credentials) = retry_credentials.take() {
-                        credentials
-                    } else {
-                        drop(image_permit.take());
-                        match token_manager
-                            .get_image_token_scoped(
-                                force_rotate,
-                                Some(&affinity_key),
-                                &model_to_use,
-                                &image_scheduler,
-                                request_timeout,
-                                allowed_accounts.as_ref(),
-                            )
-                            .await
-                        {
-                            Ok((
-                                access_token,
-                                project_id,
-                                email,
-                                account_id,
-                                wait_ms,
-                                permit,
-                            )) => {
-                                image_permit = Some(permit);
-                                (access_token, project_id, email, account_id, wait_ms)
-                            }
-                            Err((status, e)) => {
-                                last_error = format!("Token error: {}", e);
-                                failure_statuses.record(status);
-                                if status == StatusCode::TOO_MANY_REQUESTS {
-                                    return Err((status, e));
-                                }
-                                if attempt < max_attempts - 1 {
-                                    tokio::time::sleep(Duration::from_millis(500)).await;
-                                    continue;
-                                }
-                                break;
-                            }
-                        }
-                    };
-                if let Ok(mut g) = attempted_account.lock() {
-                    *g = Some(email.clone());
-                }
-
-                // [FIX] Resolve to the account-specific dynamic image model, exactly like the
-                // chat (openai.rs:232) and gemini (gemini.rs:155) handlers do. Sending the static
-                // alias (e.g. "gemini-3-pro-image") made upstream return 404 "Requested entity was
-                // not found" because each account exposes its own concrete image model id.
-                let resolved_model = token_manager
-                    .resolve_dynamic_model_for_account(&account_id, &model_to_use)
-                    .await;
-
-                let gemini_body = json!({
-                    "project": project_id,
-                    "requestId": format!("agent-{}", uuid::Uuid::new_v4()),
-                    "model": resolved_model,
-                    "userAgent": "antigravity",
-                    "requestType": "image_gen",
-                    "request": {
-                        "contents": [{
-                            "role": "user",
-                            "parts": contents_parts
-                        }],
-                        "generationConfig": {
-                            "candidateCount": 1, // 强制单张
-                            "imageConfig": image_config // ✅ 使用完整配置（包含 aspectRatio 和 imageSize）
-                        },
-                        "safetySettings": [
-                            { "category": "HARM_CATEGORY_HARASSMENT", "threshold": "OFF" },
-                            { "category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "OFF" },
-                            { "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "OFF" },
-                            { "category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "OFF" },
-                        ]
-                    }
-                });
-
-                let upstream_call = upstream.call_v1_internal(
-                    "generateContent",
-                    &access_token,
-                    gemini_body,
-                    None,
-                    Some(account_id.as_str()),
-                );
-                match crate::proxy::pipeline::budget::scope_optional(
-                    request_budget.clone(),
-                    upstream_call,
-                )
-                .await
-                {
-                    Ok(call_result) => {
-                        let response = call_result.response;
-                        let status = response.status();
-                        if !status.is_success() {
-                            failure_statuses.record(status);
-                            let retry_after = response
-                                .headers()
-                                .get("Retry-After")
-                                .and_then(|header| header.to_str().ok())
-                                .map(str::to_string);
-                            let err_text = response.text().await.unwrap_or_default();
-                            let status_code = status.as_u16();
-                            last_error = format!("Upstream error {}: {}", status, err_text);
-                            let strategy = (status_code == 429).then(|| {
-                                retry_state.determine_strategy(
-                                    &account_id,
-                                    status_code,
-                                    &err_text,
-                                    retry_after.as_deref(),
-                                    false,
-                                )
-                            });
-                            // 统一流水线限流裁决：500/503等服务异常绝不打入限流
-                            let classification = crate::proxy::pipeline::UpstreamClassification::classify(
-                                status_code,
-                                &err_text,
-                                retry_after.as_deref(),
-                            );
-                            // (Removed premature abandon_session)
-                            let should_mark_limited = classification.should_lock_account();
-                            let needs_quota_refresh = if should_mark_limited {
-                                tracing::warn!(
-                                    "[Images] Account {} rate limited/error ({}), rotating...",
-                                    email,
-                                    status_code
-                                );
-                                token_manager
-                                    .mark_rate_limited_fast(
-                                        &email,
-                                        status_code,
-                                        retry_after.as_deref(),
-                                        &err_text,
-                                        Some(&resolved_model),
-                                    )
-                                    .await
-                            } else {
-                                false
-                            };
-                            if !matches!(strategy.as_ref(), Some(RetryStrategy::GraceRetry(_))) {
-                                drop(image_permit.take());
-                            }
-                            if needs_quota_refresh {
-                                token_manager
-                                    .refresh_quota_lock_after_fast_mark(
-                                        &email,
-                                        Some(&resolved_model),
-                                    )
-                                    .await;
-                            }
-
-                            if let Some(strategy) = strategy {
-                                if apply_retry_strategy(
-                                    strategy.clone(),
-                                    attempt,
-                                    max_attempts,
-                                    status_code,
-                                    "image_generation",
-                                )
-                                .await
-                                {
-                                    if matches!(strategy, RetryStrategy::GraceRetry(_)) {
-                                        retry_credentials = Some((
-                                            access_token.clone(),
-                                            project_id.clone(),
-                                            email.clone(),
-                                            account_id.clone(),
-                                            0,
-                                        ));
-                                    }
-                                    force_rotate =
-                                        should_rotate_account(status_code, Some(&strategy));
-                                    continue;
-                                }
-                            }
-
-                            if status_code == 503 || status_code == 500 {
-                                force_rotate = true;
-                                continue; // Retry loop
-                            }
-
-                            // [FIX] 403/404 usually mean THIS account lacks the image model or
-                            // project access. Rotate to another account instead of failing the
-                            // whole request, so an image-capable account can serve it.
-                            if (status_code == 403 || status_code == 404)
-                                && attempt < max_attempts - 1
-                            {
-                                // 与文本链路对齐：该账号缺模型/权限时写单模型 900s 熔断，
-                                // 避免下一轮再选中同一不可用账号。
-                                let _ = crate::proxy::pipeline::policy::apply_model_not_found(
-                                    attempt,
-                                    max_attempts,
-                                    || {
-                                        token_manager.mark_model_unsupported(
-                                            &account_id,
-                                            &resolved_model,
-                                            Some(900),
-                                        )
-                                    },
-                                );
-                                tracing::warn!(
-                                    "[Images] Account {} returned {} for image gen, rotating to another account",
-                                    email,
-                                    status_code
-                                );
-                                force_rotate = true;
-                                continue;
-                            }
-
-                            // Other errors: return
-                            return Err((failure_statuses.final_status(), last_error));
-                        }
-                        match response.json::<Value>().await {
-                            Ok(json) => {
-                                if response_has_inline_image_data(&json) {
-                                    token_manager.commit_session(&affinity_key, &account_id);
-                                    token_manager.mark_account_success(&account_id);
-                                    token_manager
-                                        .clear_persisted_live_limit(
-                                            &account_id,
-                                            Some(&model_to_use),
-                                        );
-                                    return Ok((json, email, account_id));
-                                }
-
-                                // [Fixes #3756] 上游虽返回 200，但未包含合法图片数据（如安全策略拦截、拒答或空候选集）
-                                let diag = extract_image_generation_diagnostic(&json);
-                                tracing::warn!(
-                                    account = %email,
-                                    status = %diag.status,
-                                    reason = %diag.message,
-                                    "[Images] Upstream returned 200 OK without inline image data"
-                                );
-                                failure_statuses.record(diag.status);
-                                last_error = diag.message.clone();
-
-                                // 若被安全策略拦截（提示词违规或模型拒答），换账号重试相同 Prompt 毫无意义且会白白浪费额度，直接终态返回
-                                if diag.is_safety_or_policy {
-                                    return Err((diag.status, diag.message));
-                                }
-
-                                // 其它情况（如格式漂移或偶发空候选集）标记换号重试
-                                force_rotate = true;
-                                drop(image_permit.take());
-                                continue;
-                            }
-                            Err(e) => {
-                                return Err((
-                                    StatusCode::BAD_GATEWAY,
-                                    format!("Parse error: {}", e),
-                                ))
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        // 终态（首字节 / 上传 / 全局预算 / 重放上限）都不是账号故障：
-                        // 不轮换账号、不重复上传同一份 body（图片同样受预算与重放护栏约束）
-                        if let Some(handling) = crate::proxy::pipeline::terminal::apply_terminal(
-                            &e,
-                            &mut failure_statuses,
-                            "openai_images",
-                            attempt + 1,
-                            max_attempts,
-                            0.0,
-                            |err| {
-                                token_manager.mark_account_transient_failure(&account_id, 30, err)
-                            },
-                        ) {
-                            last_error = format!(
-                                "Upstream terminal ({}): {}",
-                                handling.terminal.as_str(),
-                                crate::proxy::upstream::client::strip_internal_markers(&e)
-                            );
-                            if handling.disposition.stop_rotation {
-                                break;
-                            }
-                            continue;
-                        }
-                        // [Gateway Self-Answer Guard] 模型不存在 / 无可用账号：不罚号、不轮换
-                        if let Some((status, reason)) =
-                            crate::proxy::common::model_gate::self_answer_disposition(&e)
-                        {
-                            failure_statuses.record(status);
-                            last_error = reason.to_string();
-                            break;
-                        }
-                        last_error = format!("Network error: {}", e);
-                        failure_statuses.record(StatusCode::BAD_GATEWAY);
-                        drop(image_permit.take());
-                        continue;
-                    }
-                }
-            }
-
-            // All attempts failed
-            Err((
-                failure_statuses.final_status(),
-                format!("Max retries exhausted. Last error: {}", last_error),
-            ))
-        });
-    }
-
-    // 5. 收集结果
-    let mut images: Vec<Value> = Vec::new();
-    let mut errors: Vec<String> = Vec::new();
-    let mut used_email: Option<String> = None;
-    let mut used_account_ids: Vec<String> = Vec::new();
-    let mut failure_statuses = FailureStatusTracker::default();
-
-    while let Some(task) = tasks.join_next().await {
-        match task {
-            Ok(result) => match result {
-                Ok((gemini_resp, email_used, account_id_used)) => {
-                    // Capture the email from the first successful task for logging
-                    if used_email.is_none() {
-                        used_email = Some(email_used);
-                    }
-                    if !account_id_used.is_empty() && !used_account_ids.contains(&account_id_used) {
-                        used_account_ids.push(account_id_used);
-                    }
-                    let raw = gemini_resp.get("response").unwrap_or(&gemini_resp);
-                    if let Some(parts) = raw
-                        .get("candidates")
-                        .and_then(|c| c.get(0))
-                        .and_then(|cand| cand.get("content"))
-                        .and_then(|content| content.get("parts"))
-                        .and_then(|p| p.as_array())
-                    {
-                        for part in parts {
-                            if let Some(img) = part.get("inlineData") {
-                                let data = img.get("data").and_then(|v| v.as_str()).unwrap_or("");
-                                if !data.is_empty() {
-                                    if response_format == "url" {
-                                        let mime_type = img
-                                            .get("mimeType")
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("image/png");
-                                        images.push(json!({
-                                            "url": format!("data:{};base64,{}", mime_type, data)
-                                        }));
-                                    } else {
-                                        images.push(json!({
-                                            "b64_json": data
-                                        }));
-                                    }
-                                    tracing::debug!("[Images] Task succeeded");
-                                }
-                            }
-                        }
-                    }
-                }
-                Err((status, e)) => {
-                    tracing::error!("[Images] Task failed: {}", e);
-                    failure_statuses.record(status);
-                    errors.push(e);
-                }
-            },
-            Err(e) => {
-                let err_msg = format!("Task join error: {}", e);
-                tracing::error!("[Images] Task join error: {}", e);
-                failure_statuses.record(StatusCode::BAD_GATEWAY);
-                errors.push(err_msg);
-            }
-        }
-    }
-
-    if images.is_empty() {
-        let error_msg = if !errors.is_empty() {
-            errors.join("; ")
-        } else {
-            "No images generated".to_string()
-        };
-        tracing::error!("[Images] All {} requests failed. Errors: {}", n, error_msg);
-
-        let status = failure_statuses.final_status();
-
-        let attempted = used_email
-            .clone()
-            .or_else(|| attempted_account.lock().ok().and_then(|g| g.clone()));
-        return Err((status, error_msg, attempted));
-    }
-
-    // 部分成功时记录警告
-    if !errors.is_empty() {
-        tracing::warn!(
-            "[Images] Partial success: {} out of {} requests succeeded. Errors: {}",
-            images.len(),
-            n,
-            errors.join("; ")
-        );
-    }
-
+    let images = generate_images(
+        &state,
+        n,
+        &clean_model_name,
+        contents_parts,
+        image_config,
+        response_format,
+    )
+    .await?;
     tracing::info!(
         "[Images] Successfully generated {} out of {} requested image(s)",
         images.len(),
         n
     );
 
-    // 6. 构建 OpenAI 格式响应
-    let openai_response = json!({
+    Ok(json!({
         "created": chrono::Utc::now().timestamp(),
         "data": images
-    });
-
-    // [FIX] 图像生成成功后仅刷新实际使用的账号配额 (Issue #1995)
-    if !state.token_manager.is_silent_mode() && !used_account_ids.is_empty() {
-        tokio::spawn(async move {
-            let _ = account::refresh_accounts_quotas_by_ids(&used_account_ids).await;
-        });
-    }
-
-    let email_header = used_email.unwrap_or_default();
-    Ok((email_header, openai_response))
+    }))
 }
 
 pub async fn handle_images_edits(
     State(state): State<AppState>,
-    headers: HeaderMap,
     user_identity: Option<
         axum::extract::Extension<crate::proxy::middleware::auth::UserTokenIdentity>,
     >,
@@ -7373,25 +5800,15 @@ pub async fn handle_images_edits(
         return Err((StatusCode::BAD_REQUEST, "Missing prompt".to_string()));
     }
 
-    let allowed_accounts = user_identity
-        .as_ref()
-        .and_then(|id| id.allowed_accounts())
-        .cloned();
-
-    // [MODEL GATE] 生图编辑同样在选号前做存在性校验（网关自答，不罚号）
-    let gated_img_model = match crate::proxy::common::model_gate::gate_inbound_model_exists_scoped(
+    // [MODEL GATE] 不存在 / 已下线的模型由网关直接返回 404，不调用上游。
+    let gated_img_model = match crate::proxy::common::model_gate::gate_inbound_model(
         Some(model.as_str()),
         &state.custom_mapping,
-        &state.token_manager,
-        allowed_accounts.as_ref(),
     )
     .await
     {
-        decision if decision.rejection().is_some() => {
-            let (status, reason) = decision.rejection().unwrap();
-            return Err((status, reason.to_string()));
-        }
-        decision => decision.allowed_model().map(str::to_string),
+        ModelGate::NotFound => return Err((StatusCode::NOT_FOUND, MODEL_NOT_EXIST.to_string())),
+        ModelGate::Allow(model) => Some(model),
     };
     if user_identity.as_ref().is_some_and(|e| {
         !e.0.allows_model_request(model.as_str(), gated_img_model.as_deref())
@@ -7401,17 +5818,6 @@ pub async fn handle_images_edits(
             format!("Model '{}' is not permitted for this API token", model),
         ));
     }
-    let affinity_key = crate::proxy::thinking_store::SessionScope::resolve(
-        &headers,
-        None,
-        None,
-        prompt.clone(),
-        user_identity
-            .as_ref()
-            .map(|identity| identity.token_id.as_str()),
-    )
-    .affinity_key;
-
     tracing::info!(
         model = model,
         n = n,
@@ -7448,434 +5854,28 @@ pub async fn handle_images_edits(
     }
     let contents_parts = build_image_contents(final_prompt, &input_images, mask_data.as_ref());
 
-    // 4. 并发发送请求
-    // 注意：不再在外部获取 Token，而是移入 Task 内部
-    let upstream = state.upstream.clone();
-    let text_scheduler = state.text_scheduler.clone();
-    let mut text_permit: Option<crate::proxy::text_scheduler::TextPermit> = None;
-    let token_manager = state.token_manager.clone();
-    let image_scheduler = state.image_scheduler.clone();
-    let text_scheduler = state.text_scheduler.clone();
-    let request_timeout = state.request_timeout;
-    let max_pool_size = token_manager.len();
-    // [FIX #3485] 自适应多账号池与单账号退避最大重试次数 (单账号3次，多账号整池两轮)
-    let max_attempts = crate::proxy::handlers::common::calculate_max_retry_attempts(max_pool_size);
-
-    let request_budget = crate::proxy::pipeline::budget::current();
-
-    let mut tasks = JoinSet::new();
-    for _ in 0..n {
-        let upstream = upstream.clone();
-        let token_manager = token_manager.clone();
-        let request_budget = request_budget.as_ref().map(|ctx| ctx.fork());
-        let contents_parts = contents_parts.clone();
-        let image_config = image_config.clone();
-        let response_format = response_format.clone();
-        let model_to_use = clean_model_name.clone();
-        let image_scheduler = image_scheduler.clone();
-        let affinity_key = affinity_key.clone();
-        let allowed_accounts = allowed_accounts.clone();
-
-        tasks.spawn(async move {
-            let mut image_permit = None;
-    let mut text_permit: Option<crate::proxy::text_scheduler::TextPermit> = None;
-            let mut last_error = String::new();
-            let mut force_rotate = false;
-            let mut retry_state = RequestRetryState::default();
-            let mut retry_credentials: Option<(String, String, String, String, u64)> = None;
-            let mut failure_statuses = FailureStatusTracker::default();
-            let mut used_attempts = 0;
-
-            while let Some(attempt) = next_rotation_attempt(
-                &mut used_attempts,
-                max_attempts,
-                retry_credentials.is_some(),
-            ) {
-                if crate::proxy::pipeline::terminal::gate_exhausted(
-                    "openai_images",
-                    attempt + 1,
-                    &mut failure_statuses,
-                    &mut last_error,
-                ) {
-                    break;
-                }
-                // 4.1 获取 Token
-                let (access_token, project_id, email, account_id, _wait_ms) =
-                    if let Some(credentials) = retry_credentials.take() {
-                        credentials
-                    } else {
-                        drop(image_permit.take());
-                        match token_manager
-                            .get_image_token_scoped(
-                                force_rotate,
-                                Some(&affinity_key),
-                                image_account_selection_target(&model_to_use),
-                                &image_scheduler,
-                                request_timeout,
-                                allowed_accounts.as_ref(),
-                            )
-                            .await
-                        {
-                            Ok((access_token, project_id, email, account_id, wait_ms, permit)) => {
-                                image_permit = Some(permit);
-                                (access_token, project_id, email, account_id, wait_ms)
-                            }
-                            Err((status, e)) => {
-                                last_error = format!("Token error: {}", e);
-                                failure_statuses.record(status);
-                                if status == StatusCode::TOO_MANY_REQUESTS {
-                                    return Err((status, e));
-                                }
-                                if attempt < max_attempts - 1 {
-                                    tokio::time::sleep(Duration::from_millis(500)).await;
-                                    continue;
-                                }
-                                break;
-                            }
-                        }
-                    };
-
-                let resolved_model = token_manager
-                    .resolve_dynamic_model_for_account(&account_id, &model_to_use)
-                    .await;
-
-                // 4.2 Construct Request Body (Need project_id and account-resolved model)
-                let gemini_body = build_image_edit_body(
-                    project_id.clone(),
-                    &resolved_model,
-                    contents_parts.clone(),
-                    image_config.clone(),
-                );
-
-                let upstream_call = upstream.call_v1_internal(
-                    "generateContent",
-                    &access_token,
-                    gemini_body,
-                    None,
-                    Some(account_id.as_str()),
-                );
-                match crate::proxy::pipeline::budget::scope_optional(
-                    request_budget.clone(),
-                    upstream_call,
-                )
-                .await
-                {
-                    Ok(call_result) => {
-                        let response = call_result.response;
-                        let status = response.status();
-                        if !status.is_success() {
-                            failure_statuses.record(status);
-                            let retry_after = response
-                                .headers()
-                                .get("Retry-After")
-                                .and_then(|header| header.to_str().ok())
-                                .map(str::to_string);
-                            let err_text = response.text().await.unwrap_or_default();
-                            let status_code = status.as_u16();
-                            last_error = format!("Upstream error {}: {}", status, err_text);
-                            let strategy = (status_code == 429).then(|| {
-                                retry_state.determine_strategy(
-                                    &account_id,
-                                    status_code,
-                                    &err_text,
-                                    retry_after.as_deref(),
-                                    false,
-                                )
-                            });
-                            // 统一流水线限流裁决：500/503等服务异常绝不打入限流
-                            let classification =
-                                crate::proxy::pipeline::UpstreamClassification::classify(
-                                    status_code,
-                                    &err_text,
-                                    retry_after.as_deref(),
-                                );
-                            // (Removed premature abandon_session)
-                            let should_mark_limited = classification.should_lock_account();
-                            let needs_quota_refresh = if should_mark_limited {
-                                tracing::warn!(
-                                    "[Images] Account {} rate limited/error ({}), rotating...",
-                                    email,
-                                    status_code
-                                );
-                                token_manager
-                                    .mark_rate_limited_fast(
-                                        &email,
-                                        status_code,
-                                        retry_after.as_deref(),
-                                        &err_text,
-                                        Some(&resolved_model),
-                                    )
-                                    .await
-                            } else {
-                                false
-                            };
-                            if !matches!(strategy.as_ref(), Some(RetryStrategy::GraceRetry(_))) {
-                                drop(image_permit.take());
-                            }
-                            if needs_quota_refresh {
-                                token_manager
-                                    .refresh_quota_lock_after_fast_mark(
-                                        &email,
-                                        Some(&resolved_model),
-                                    )
-                                    .await;
-                            }
-
-                            if let Some(strategy) = strategy {
-                                if apply_retry_strategy(
-                                    strategy.clone(),
-                                    attempt,
-                                    max_attempts,
-                                    status_code,
-                                    "image_edit",
-                                )
-                                .await
-                                {
-                                    if matches!(strategy, RetryStrategy::GraceRetry(_)) {
-                                        retry_credentials = Some((
-                                            access_token.clone(),
-                                            project_id.clone(),
-                                            email.clone(),
-                                            account_id.clone(),
-                                            0,
-                                        ));
-                                    }
-                                    force_rotate =
-                                        should_rotate_account(status_code, Some(&strategy));
-                                    continue;
-                                }
-                            }
-
-                            if status_code == 503 || status_code == 500 {
-                                continue; // Retry loop
-                            }
-
-                            // [FIX] 403/404 usually mean THIS account lacks the image model or
-                            // project access. Rotate to another account instead of failing the
-                            // whole request (same contract as image generations).
-                            if (status_code == 403 || status_code == 404)
-                                && attempt < max_attempts - 1
-                            {
-                                // 与文本链路对齐：该账号缺模型/权限时写单模型 900s 熔断。
-                                let _ = crate::proxy::pipeline::policy::apply_model_not_found(
-                                    attempt,
-                                    max_attempts,
-                                    || {
-                                        token_manager.mark_model_unsupported(
-                                            &account_id,
-                                            &resolved_model,
-                                            Some(900),
-                                        )
-                                    },
-                                );
-                                tracing::warn!(
-                                    "[Images] Account {} returned {} for image edit, rotating to another account",
-                                    email,
-                                    status_code
-                                );
-                                force_rotate = true;
-                                continue;
-                            }
-                            return Err((failure_statuses.final_status(), last_error));
-                        }
-                        match response.json::<Value>().await {
-                            Ok(json) => {
-                                if response_has_inline_image_data(&json) {
-                                    token_manager.commit_session(&affinity_key, &account_id);
-                                    token_manager.mark_account_success(&account_id);
-                                    token_manager.clear_persisted_live_limit(
-                                        &account_id,
-                                        Some(&model_to_use),
-                                    );
-                                    return Ok((json, response_format.clone(), email, account_id));
-                                }
-
-                                // [Fixes #3756] 上游编辑接口虽返回 200，但未包含合法图片数据
-                                let diag = extract_image_generation_diagnostic(&json);
-                                tracing::warn!(
-                                    account = %email,
-                                    status = %diag.status,
-                                    reason = %diag.message,
-                                    "[Images] Upstream edit returned 200 OK without inline image data"
-                                );
-                                failure_statuses.record(diag.status);
-                                last_error = diag.message.clone();
-
-                                if diag.is_safety_or_policy {
-                                    return Err((diag.status, diag.message));
-                                }
-
-                                force_rotate = true;
-                                drop(image_permit.take());
-                                continue;
-                            }
-                            Err(e) => {
-                                return Err((
-                                    StatusCode::BAD_GATEWAY,
-                                    format!("Parse error: {}", e),
-                                ))
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        // 终态（首字节 / 上传 / 全局预算 / 重放上限）都不是账号故障：
-                        // 不轮换账号、不重复上传同一份 body（图片同样受预算与重放护栏约束）
-                        if let Some(handling) = crate::proxy::pipeline::terminal::apply_terminal(
-                            &e,
-                            &mut failure_statuses,
-                            "openai_images",
-                            attempt + 1,
-                            max_attempts,
-                            0.0,
-                            |err| {
-                                token_manager.mark_account_transient_failure(&account_id, 30, err)
-                            },
-                        ) {
-                            last_error = format!(
-                                "Upstream terminal ({}): {}",
-                                handling.terminal.as_str(),
-                                crate::proxy::upstream::client::strip_internal_markers(&e)
-                            );
-                            if handling.disposition.stop_rotation {
-                                break;
-                            }
-                            continue;
-                        }
-                        // [Gateway Self-Answer Guard] 模型不存在 / 无可用账号：不罚号、不轮换
-                        if let Some((status, reason)) =
-                            crate::proxy::common::model_gate::self_answer_disposition(&e)
-                        {
-                            failure_statuses.record(status);
-                            last_error = reason.to_string();
-                            break;
-                        }
-                        last_error = format!("Network error: {}", e);
-                        failure_statuses.record(StatusCode::BAD_GATEWAY);
-                        drop(image_permit.take());
-                        continue;
-                    }
-                }
-            }
-            Err((
-                failure_statuses.final_status(),
-                format!("Max retries exhausted. Last error: {}", last_error),
-            ))
-        });
-    }
-
-    // 5. Collect Results
-    let mut images: Vec<Value> = Vec::new();
-    let mut errors: Vec<String> = Vec::new();
-    let mut used_email: Option<String> = None;
-    let mut used_account_ids: Vec<String> = Vec::new();
-    let mut failure_statuses = FailureStatusTracker::default();
-
-    while let Some(task) = tasks.join_next().await {
-        match task {
-            Ok(result) => match result {
-                Ok((gemini_resp, response_format, email_used, account_id_used)) => {
-                    if used_email.is_none() {
-                        used_email = Some(email_used);
-                    }
-                    if !account_id_used.is_empty() && !used_account_ids.contains(&account_id_used) {
-                        used_account_ids.push(account_id_used);
-                    }
-                    let raw = gemini_resp.get("response").unwrap_or(&gemini_resp);
-                    if let Some(parts) = raw
-                        .get("candidates")
-                        .and_then(|c| c.get(0))
-                        .and_then(|cand| cand.get("content"))
-                        .and_then(|content| content.get("parts"))
-                        .and_then(|p| p.as_array())
-                    {
-                        for part in parts {
-                            if let Some(img) = part.get("inlineData") {
-                                let data = img.get("data").and_then(|v| v.as_str()).unwrap_or("");
-                                if !data.is_empty() {
-                                    if response_format == "url" {
-                                        let mime_type = img
-                                            .get("mimeType")
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("image/png");
-                                        images.push(json!({
-                                            "url": format!("data:{};base64,{}", mime_type, data)
-                                        }));
-                                    } else {
-                                        images.push(json!({
-                                            "b64_json": data
-                                        }));
-                                    }
-                                    tracing::debug!("[Images] Task succeeded");
-                                }
-                            }
-                        }
-                    }
-                }
-                Err((status, e)) => {
-                    tracing::error!("[Images] Task failed: {}", e);
-                    failure_statuses.record(status);
-                    errors.push(e);
-                }
-            },
-            Err(e) => {
-                let err_msg = format!("Task join error: {}", e);
-                tracing::error!("[Images] Task join error: {}", e);
-                failure_statuses.record(StatusCode::BAD_GATEWAY);
-                errors.push(err_msg);
-            }
-        }
-    }
-
-    if images.is_empty() {
-        let error_msg = if !errors.is_empty() {
-            errors.join("; ")
-        } else {
-            "No images generated".to_string()
-        };
-        tracing::error!(
-            "[Images] All {} edit requests failed. Errors: {}",
-            n,
-            error_msg
-        );
-        let status = failure_statuses.final_status();
-
-        return Err((status, error_msg));
-    }
-
-    if !errors.is_empty() {
-        tracing::warn!(
-            "[Images] Partial success: {} out of {} requests succeeded. Errors: {}",
-            images.len(),
-            n,
-            errors.join("; ")
-        );
-    }
-
+    let images = generate_images(
+        &state,
+        n,
+        &clean_model_name,
+        contents_parts,
+        image_config,
+        &response_format,
+    )
+    .await?;
     tracing::info!(
         "[Images] Successfully generated {} out of {} requested edited image(s)",
         images.len(),
         n
     );
 
-    let openai_response = json!({
-        "created": chrono::Utc::now().timestamp(),
-        "data": images
-    });
-
-    if !state.token_manager.is_silent_mode() && !used_account_ids.is_empty() {
-        tokio::spawn(async move {
-            let _ = account::refresh_accounts_quotas_by_ids(&used_account_ids).await;
-        });
-    }
-
-    let email_header = used_email.unwrap_or_default();
     Ok((
         StatusCode::OK,
-        [
-            ("X-Mapped-Model", clean_model_name.as_str()),
-            ("X-Account-Email", email_header.as_str()),
-        ],
-        Json(openai_response),
+        [("X-Mapped-Model", clean_model_name.as_str())],
+        Json(json!({
+            "created": chrono::Utc::now().timestamp(),
+            "data": images
+        })),
     )
         .into_response())
 }
@@ -9319,8 +7319,7 @@ mod ws_session_cache_tests {
             "tools": [{ "type": "function", "name": "ping" }]
         }));
         let request: OpenAIRequest = serde_json::from_value(converted).unwrap();
-        let (payload, _, _, _) =
-            transform_openai_request(&request, "test-project", "gemini-2.5-flash", None);
+        let (payload, _, _, _) = transform_openai_request(&request, "gemini-2.5-flash");
         let declarations: Vec<&Value> = payload["request"]["tools"]
             .as_array()
             .expect("Gemini tool groups")

@@ -1,6 +1,4 @@
 pub mod commands;
-pub mod constants;
-pub mod error;
 #[cfg(any(target_os = "linux", test))]
 pub mod linux_display_guard;
 #[cfg(any(target_os = "linux", test))]
@@ -32,25 +30,13 @@ fn env_flag_enabled(name: &str) -> bool {
 }
 
 /// 应用 ACP 上游的环境变量覆盖；返回是否有字段被修改。
-/// 真假值规则沿用 ABV_BIND_LOCAL_ONLY（1/true/yes/on 为真，其余为假）；
 /// 路径类变量忽略空白字符串，避免空环境变量误清空已保存的路径。
 fn apply_acp_env_overrides(
     acp: &mut crate::proxy::config::AcpConfig,
-    enabled: Option<&str>,
     agy_path: Option<&str>,
     gemini_dir: Option<&str>,
 ) -> bool {
     let mut modified = false;
-    if let Some(raw) = enabled {
-        let value = matches!(
-            raw.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        );
-        if acp.enabled != value {
-            acp.enabled = value;
-            modified = true;
-        }
-    }
     for (target, raw) in [
         (&mut acp.agy_path, agy_path),
         (&mut acp.gemini_dir, gemini_dir),
@@ -194,7 +180,7 @@ pub async fn run_headless_server(
     let cf_state = Arc::new(commands::cloudflared::CloudflaredState::new());
 
     // Load config (only `--host`/`ABV_HOST` and `--port`/`ABV_PORT`/`PORT` stay runtime-only;
-    // persistent headless security/hub overrides are synced to disk so WebUI never drifts).
+    // persistent headless security overrides are synced to disk so WebUI never drifts).
     let mut config = modules::config::load_app_config().unwrap_or_default();
     let disk_port = config.proxy.port;
     let disk_allow_lan = config.proxy.allow_lan_access;
@@ -292,33 +278,11 @@ pub async fn run_headless_server(
         }
     }
 
-    // Support Hub fingerprint overrides from env
-    let env_hub_version = std::env::var("ABV_HUB_VERSION")
-        .or_else(|_| std::env::var("HUB_VERSION"))
-        .ok();
-    let env_hub_cl = std::env::var("ABV_HUB_CL")
-        .or_else(|_| std::env::var("HUB_CL"))
-        .ok();
-    let env_hub_platform = std::env::var("ABV_HUB_PLATFORM")
-        .or_else(|_| std::env::var("HUB_PLATFORM"))
-        .ok();
-    if crate::modules::hub_version::apply_hub_env_overrides(
-        &mut config.proxy,
-        env_hub_version.as_deref(),
-        env_hub_cl.as_deref(),
-        env_hub_platform.as_deref(),
-    ) {
-        info!("Using Hub fingerprint configuration from environment variables");
-        persist_modified = true;
-    }
-
     // Support ACP upstream overrides from env
-    let env_acp_enabled = std::env::var("ABV_ACP_ENABLED").ok();
     let env_agy_path = std::env::var("ABV_AGY_PATH").ok();
     let env_acp_gemini_dir = std::env::var("ABV_ACP_GEMINI_DIR").ok();
     if apply_acp_env_overrides(
         &mut config.proxy.acp,
-        env_acp_enabled.as_deref(),
         env_agy_path.as_deref(),
         env_acp_gemini_dir.as_deref(),
     ) {
@@ -379,17 +343,11 @@ pub async fn run_headless_server(
     );
     info!("--------------------------------------------------");
 
-    crate::modules::hub_version::update_hub_fingerprint(
-        config.proxy.hub_version.as_deref(),
-        config.proxy.hub_cl.as_deref(),
-        config.proxy.hub_platform.as_deref(),
-    );
-
     // Start proxy service
     if let Err(e) = commands::proxy::internal_start_proxy_service(
         config.proxy,
         &proxy_state,
-        crate::modules::integration::SystemManager::Headless,
+        None,
         cf_state.clone(),
     )
     .await
@@ -399,17 +357,6 @@ pub async fn run_headless_server(
     }
 
     info!("Headless proxy service is running.");
-
-    // Start smart scheduler for 7-day weekly reset warmup
-    modules::scheduler::start_scheduler(None, proxy_state.clone());
-    info!("Smart scheduler (7-Day Weekly Reset Warmup) started in headless mode.");
-
-    // Start background auto-refresh scheduler for periodic quota maintenance in headless mode (Fixes #3958)
-    modules::auto_refresh::start_auto_refresh(None, proxy_state.clone());
-    info!("Background auto-refresh scheduler started in headless mode.");
-
-    // 账号在 internal_start_proxy_service 中已完成加载，异步刷新一次全量配额
-    modules::startup_refresh::spawn_startup_quota_refresh(None, proxy_state.clone());
 
     // Wait for Ctrl-C / SIGTERM for clean Docker & systemd shutdown
     let signal_name = wait_for_shutdown_signal().await;
@@ -657,14 +604,8 @@ pub fn run() {
 
     // Check for headless mode
     let args: Vec<String> = std::env::args().collect();
-    if args
-        .iter()
-        .any(|arg| arg.eq_ignore_ascii_case("--silent-mode"))
-    {
-        modules::config::set_cli_silent_mode_override(true);
-    }
 
-    // Check for CLI subcommands (switch, list, current, etc.)
+    // Check for CLI subcommands (status, login, sync, etc.)
     if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -817,21 +758,14 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 // Load config
                 if let Ok(config) = modules::config::load_app_config() {
-                    crate::modules::hub_version::update_hub_fingerprint(
-                        config.proxy.hub_version.as_deref(),
-                        config.proxy.hub_cl.as_deref(),
-                        config.proxy.hub_platform.as_deref(),
-                    );
                     let state = handle.state::<commands::proxy::ProxyServiceState>();
                     let cf_state = handle.state::<commands::cloudflared::CloudflaredState>();
-                    let integration =
-                        crate::modules::integration::SystemManager::Desktop(handle.clone());
 
                     // 1. 确保管理后台开启
                     if let Err(e) = commands::proxy::ensure_admin_server(
                         config.proxy.clone(),
                         &state,
-                        integration.clone(),
+                        Some(handle.clone()),
                         Arc::new(cf_state.inner().clone()),
                     )
                     .await
@@ -849,7 +783,7 @@ pub fn run() {
                         if let Err(e) = commands::proxy::internal_start_proxy_service(
                             config.proxy,
                             &state,
-                            integration,
+                            Some(handle.clone()),
                             Arc::new(cf_state.inner().clone()),
                         )
                         .await
@@ -860,12 +794,6 @@ pub fn run() {
                         }
                     }
 
-                    // 3. 账号加载与代理启动就绪后，异步刷新一次全量配额
-                    //    由 startup_refresh 配置开关控制，单进程仅触发一次，避免启动阶段全量轰炸
-                    modules::startup_refresh::spawn_startup_quota_refresh(
-                        Some(handle.clone()),
-                        state.inner().clone(),
-                    );
                 } else {
                     // 配置加载失败不能再被静默吞掉：否则重启后“服务没起来”时无任何痕迹可查。
                     error!(
@@ -874,15 +802,6 @@ pub fn run() {
                     );
                 }
             });
-
-            // Start smart scheduler for 7-day weekly reset warmup
-            let scheduler_state = app.handle().state::<commands::proxy::ProxyServiceState>();
-            modules::scheduler::start_scheduler(Some(app.handle().clone()), scheduler_state.inner().clone());
-            info!("Smart scheduler (7-Day Weekly Reset Warmup) initialized.");
-
-            // Start background auto-refresh scheduler (Fixes #3958)
-            modules::auto_refresh::start_auto_refresh(Some(app.handle().clone()), scheduler_state.inner().clone());
-            info!("Background auto-refresh scheduler initialized.");
 
             // [PHASE 1] 已整合至 Axum 端口 (8045)，不再单独启动 19527 端口
             info!("Management API integrated into main proxy server (port 8045)");
@@ -917,6 +836,7 @@ pub fn run() {
                     linux_display_guard::mark_user_initiated_exit();
                     // 信号退出不会走 Tauri 事件循环，签名缓存同样需要尽力落盘。
                     crate::proxy::signature_cache::flush_on_exit();
+                    crate::proxy::acp::shutdown().await;
                     std::process::exit(0);
                 });
             }
@@ -987,56 +907,14 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             greet,
-            // Account management commands
-            commands::list_accounts,
-            commands::list_unreadable_accounts,
-            commands::add_account,
-            commands::batch_import_accounts,
-            commands::delete_account,
-            commands::delete_accounts,
-            commands::release_account_qos_jail,
-            commands::remove_account_forbidden_model,
-            commands::reorder_accounts,
-            commands::switch_account,
-            commands::export_accounts,
-            // Device fingerprint
-            commands::get_device_profiles,
-            commands::bind_device_profile,
-            commands::bind_device_profile_with_profile,
-            commands::preview_generate_profile,
-            commands::apply_device_profile,
-            commands::restore_original_device,
-            commands::list_device_versions,
-            commands::restore_device_version,
-            commands::delete_device_version,
-            commands::open_device_folder,
-            commands::get_current_account,
-            commands::get_active_clients_status,
-            // Quota commands
-            commands::fetch_account_quota,
-            commands::refresh_all_quotas,
             // Config commands
             commands::load_config,
             commands::get_config,
             commands::save_config,
-            // Additional commands
-            commands::prepare_oauth_url,
-            commands::start_oauth_login,
-            commands::complete_oauth_login,
-            commands::cancel_oauth_login,
-            commands::submit_oauth_code,
-            commands::list_oauth_clients,
-            commands::get_active_oauth_client,
-            commands::set_active_oauth_client,
-            commands::import_v1_accounts,
-            commands::import_from_db,
-            commands::import_custom_db,
-            commands::sync_account_from_db,
+            // File & data directory commands
             commands::save_text_file,
             commands::read_text_file,
             commands::clear_log_cache,
-            commands::clear_antigravity_cache,
-            commands::get_antigravity_cache_paths,
             commands::open_data_folder,
             commands::get_data_dir_path,
             commands::get_internal_error_log_path,
@@ -1044,7 +922,6 @@ pub fn run() {
             commands::clear_debug_files,
             commands::get_internal_error_log_disk_size,
             commands::set_data_dir,
-            commands::migrate_data_dir,
             commands::show_main_window,
             commands::switch_to_main_window,
             commands::show_mini_view,
@@ -1053,11 +930,7 @@ pub fn run() {
             commands::set_mini_view_pinned,
             commands::is_mini_view_pinned,
             commands::set_mini_view_active,
-            commands::update_tray_for_account,
             commands::set_window_theme,
-            commands::get_antigravity_path,
-            commands::get_antigravity_cli_path,
-            commands::get_antigravity_args,
             commands::check_for_updates,
             commands::check_native_update,
             commands::check_homebrew_installation,
@@ -1067,8 +940,6 @@ pub fn run() {
             commands::save_update_settings,
             commands::should_check_updates,
             commands::update_last_check_time,
-            commands::toggle_proxy_status,
-            commands::clear_account_forbidden,
             // Proxy service commands
             commands::proxy::start_proxy_service,
             commands::proxy::stop_proxy_service,
@@ -1093,53 +964,22 @@ pub fn run() {
             commands::proxy::get_proxy_db_disk_size,
             commands::proxy::test_model_connectivity,
             commands::proxy::generate_api_key,
-            commands::proxy::reload_proxy_accounts,
             commands::proxy::update_model_mapping,
-            commands::proxy::check_proxy_health,
-            commands::proxy::get_proxy_pool_config,
-            commands::proxy::get_proxy_scheduling_config,
-            commands::proxy::update_proxy_scheduling_config,
-            commands::proxy::clear_proxy_session_bindings,
-            commands::proxy::set_preferred_account,
-            commands::proxy::get_preferred_account,
-            commands::proxy::get_hub_fingerprint,
-            commands::proxy::detect_remote_hub_fingerprint,
-            commands::proxy::check_hub_update,
             commands::proxy::get_effective_first_byte_timeouts,
-            commands::proxy::get_effective_timeout_config,
-            commands::proxy::clear_proxy_rate_limit,
-            commands::proxy::clear_all_proxy_rate_limits,
-            // Proxy Pool Binding commands
-            commands::proxy_pool::bind_account_proxy,
-            commands::proxy_pool::unbind_account_proxy,
-            commands::proxy_pool::get_account_proxy_binding,
-            commands::proxy_pool::get_all_account_bindings,
             // Autostart commands
             commands::autostart::toggle_auto_launch,
             commands::autostart::is_auto_launch_enabled,
-            // Warmup commands
-            commands::warm_up_all_accounts,
-            commands::warm_up_account,
-            commands::update_account_label,
-            commands::update_account_model_access,
-            commands::update_account_priority,
-            commands::update_account_project_id,
-            commands::auto_fetch_account_project_id,
             // Token 统计命令
             commands::get_local_recorded_usage,
             commands::get_token_stats_minute,
             commands::get_token_stats_hourly,
             commands::get_token_stats_daily,
             commands::get_token_stats_weekly,
-            commands::get_token_stats_by_account,
             commands::get_token_stats_summary,
             commands::get_token_stats_by_model,
             commands::get_token_stats_model_trend_minute,
             commands::get_token_stats_model_trend_hourly,
             commands::get_token_stats_model_trend_daily,
-            commands::get_token_stats_account_trend_minute,
-            commands::get_token_stats_account_trend_hourly,
-            commands::get_token_stats_account_trend_daily,
             proxy::cli_sync::get_cli_sync_status,
             proxy::cli_sync::execute_cli_sync,
             proxy::cli_sync::execute_cli_restore,
@@ -1208,7 +1048,6 @@ pub fn run() {
             commands::user_token::get_user_tokens_ranking,
             commands::query_transit_info,
             // Patch commands
-            commands::patch_agy_binary,
             commands::list_claude_installations,
             commands::check_claude_cowork_patch,
             commands::apply_claude_cowork_patch,
@@ -1260,13 +1099,12 @@ pub fn run() {
                                 }
                             }
 
-                            // 3. 停止业务代理实例及后台任务
+                            // 3. 关闭 ACP 上游子进程
+                            crate::proxy::acp::shutdown().await;
+
+                            // 4. 停止业务代理实例
                             if let Ok(mut lock) = tokio::time::timeout(std::time::Duration::from_millis(1000), state.instance.write()).await {
                                 if let Some(instance) = lock.take() {
-                                    let _ = tokio::time::timeout(
-                                        std::time::Duration::from_millis(500),
-                                        instance.token_manager.graceful_shutdown(std::time::Duration::from_millis(400)),
-                                    ).await;
                                     instance.axum_server.set_running(false).await;
                                     instance.axum_server.stop();
                                 }
@@ -1291,11 +1129,9 @@ fn ensure_cli_symlinks() {
         if !local_bin.exists() {
             let _ = std::fs::create_dir_all(&local_bin);
         }
-        for name in &["antigravity-tools", "at"] {
-            let link = local_bin.join(name);
-            if !link.exists() {
-                let _ = std::os::unix::fs::symlink(&current_exe, &link);
-            }
+        let link = local_bin.join("agy-acp");
+        if !link.exists() {
+            let _ = std::os::unix::fs::symlink(&current_exe, &link);
         }
     }
 }
@@ -1309,41 +1145,16 @@ mod tests {
     use crate::proxy::config::AcpConfig;
 
     #[test]
-    fn acp_env_enabled_parses_truthy_and_falsy_like_existing_flags() {
-        for truthy in ["1", "true", "TRUE", " yes ", "On"] {
-            let mut acp = AcpConfig::default();
-            assert!(apply_acp_env_overrides(&mut acp, Some(truthy), None, None));
-            assert!(acp.enabled, "expected {:?} to enable ACP", truthy);
-        }
-
-        for falsy in ["0", "false", "off", "no", "2", ""] {
-            let mut acp = AcpConfig {
-                enabled: true,
-                ..AcpConfig::default()
-            };
-            assert!(apply_acp_env_overrides(&mut acp, Some(falsy), None, None));
-            assert!(!acp.enabled, "expected {:?} to disable ACP", falsy);
-        }
-    }
-
-    #[test]
     fn acp_env_overrides_ignore_missing_or_unchanged_values() {
         let mut acp = AcpConfig {
-            enabled: true,
             agy_path: Some("/usr/local/bin/agy".to_string()),
             gemini_dir: Some("/data/acp".to_string()),
         };
 
-        assert!(!apply_acp_env_overrides(&mut acp, None, None, None));
+        assert!(!apply_acp_env_overrides(&mut acp, None, None));
+        assert!(!apply_acp_env_overrides(&mut acp, Some("  "), Some("")));
         assert!(!apply_acp_env_overrides(
             &mut acp,
-            Some("true"),
-            Some("  "),
-            Some(""),
-        ));
-        assert!(!apply_acp_env_overrides(
-            &mut acp,
-            Some("1"),
             Some("/usr/local/bin/agy"),
             None,
         ));
@@ -1356,11 +1167,9 @@ mod tests {
         let mut acp = AcpConfig::default();
         assert!(apply_acp_env_overrides(
             &mut acp,
-            Some("true"),
             Some("  /opt/agy  "),
             Some("  /srv/gemini "),
         ));
-        assert!(acp.enabled);
         assert_eq!(acp.agy_path.as_deref(), Some("/opt/agy"));
         assert_eq!(acp.gemini_dir.as_deref(), Some("/srv/gemini"));
     }

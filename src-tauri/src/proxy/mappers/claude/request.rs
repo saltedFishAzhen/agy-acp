@@ -386,26 +386,16 @@ pub struct TransformTiming {
 
 pub fn transform_claude_request_in(
     claude_req: &ClaudeRequest,
-    project_id: &str,
     is_retry: bool,
-    account_id: Option<&str>,
     session_id: &str,
-    token: Option<&crate::proxy::token_manager::ProxyToken>,
 ) -> Result<Value, String> {
-    transform_claude_request_in_timed(
-        claude_req, project_id, is_retry, account_id, session_id, session_id, token,
-    )
-    .map(|(body, _)| body)
+    transform_claude_request_in_timed(claude_req, is_retry, session_id).map(|(body, _)| body)
 }
 
 pub fn transform_claude_request_in_timed(
     claude_req: &ClaudeRequest,
-    project_id: &str,
     is_retry: bool,
-    account_id: Option<&str>,
     thinking_session_id: &str,
-    _upstream_session_id: &str,
-    token: Option<&crate::proxy::token_manager::ProxyToken>, // [NEW] 支持动态规格
 ) -> Result<(Value, TransformTiming), String> {
     let mut timing = TransformTiming::default();
     let message_count = claude_req.messages.len();
@@ -616,7 +606,6 @@ pub fn transform_claude_request_in_timed(
         &mapped_model,
         has_web_search_tool,
         is_thinking_enabled,
-        token, // [NEW] 传递 token 用于动态限额
     );
 
     // 2. Contents (Messages)
@@ -713,25 +702,11 @@ pub fn transform_claude_request_in_timed(
         }
     }
 
-    // [ADDED v4.1.24] 注入稳定 sessionId 对齐官方规范
-    // [FIX session-1M] 混入对话指纹与代数,不同对话隔离服务端会话,1M 累计报错后 bump 自愈
-    if let Some(account_id) = account_id {
-        crate::proxy::common::session::apply_upstream_session(
-            &mut inner_request,
-            account_id,
-            &session_id,
-        );
-    }
-
     // 生成 requestId —— 官方 5 段形态，三适配器共用。
     // 必须含 unixMs：历史实现为 `agent/antigravity/{session[:8]}/{count}`，**不含时间戳**，
     // 同一会话同一轮次重试会拿到完全相同的 ID，从而 pin 到上一次的 429 / 旧缓存。
     let request_id =
         super::super::common_utils::build_official_request_id(&session_id, message_count as u64);
-
-    // 官方客户端指纹（企业 / GCP 账号为 jetski）—— 三适配器共用，避免指纹漂移
-    let (official_user_agent, _official_ide_type) =
-        super::super::common_utils::resolve_official_fingerprint(token);
 
     // [CACHE] 统一委托进站流水线进行前缀拓扑规范化与对齐（Pipeline First 核心归一）
     crate::proxy::pipeline::InboundThinkingPipeline::align_google_request_prefix_topology_with_model(
@@ -754,25 +729,17 @@ pub fn transform_claude_request_in_timed(
     let is_agent_request =
         config.request_type != "image_gen" && (has_tools || has_tool_interactions);
 
-    // 构建最终请求体 (顶层键序对齐官方: project -> requestId -> request -> model -> userAgent -> requestType)
+    // 构建最终请求体 (顶层键序对齐官方: requestId -> request -> model -> userAgent -> requestType)
     let mut body = json!({
-        "project": project_id,
         "requestId": request_id,
         "request": reordered_inner,
         "model": config.final_model,
-        "userAgent": official_user_agent,
     });
 
     if config.request_type == "image_gen" {
         body["requestType"] = json!("image_gen");
-    } else if is_agent_request && config.request_type != "none" {
+    } else if is_agent_request {
         body["requestType"] = json!(&config.request_type);
-    }
-
-    if let Some(tok) = token {
-        if tok.is_paygo() {
-            body["enabledCreditTypes"] = json!(["GOOGLE_ONE_AI"]);
-        }
     }
 
     crate::proxy::pipeline::InboundThinkingPipeline::align_official_envelope(&mut body);
@@ -1085,7 +1052,7 @@ fn build_contents(
                         );
 
                         // [2026-09-27] 占位/空思考块直接丢弃（不写思考块、不降级为文本）。
-                        // 官方样本（baogao.txt）9/24 轮是「无思考块 + 锚点带签名」，
+                        // 官方抓包样本9/24 轮是「无思考块 + 锚点带签名」，
                         // 空 / "." / "..." / 空格 / "·" 等占位思考无信息量；签名归位
                         // 由流水线终审 place_turn_signature 按锚点规则处理（ inbound 已
                         // 把占位块的签名转移给首个非思考 part）。
@@ -1742,7 +1709,6 @@ fn build_generation_config(
     mapped_model: &str,
     _has_web_search: bool,
     is_thinking_enabled: bool,
-    token: Option<&crate::proxy::token_manager::ProxyToken>, // [NEW]
 ) -> Value {
     let mut config = json!({});
 
@@ -1775,7 +1741,6 @@ fn build_generation_config(
             client_switch,
             client_effort,
             client_budget,
-            token,
         );
     }
 
@@ -1843,9 +1808,8 @@ mod tests {
         }))
         .expect("Agent SDK request should deserialize");
 
-        let body =
-            transform_claude_request_in(&req, "test-project", false, None, "test-session", None)
-                .expect("Agent SDK request should transform");
+        let body = transform_claude_request_in(&req, false, "test-session")
+            .expect("Agent SDK request should transform");
         let system_parts = body["request"]["systemInstruction"]["parts"]
             .as_array()
             .expect("system instruction should contain parts");
@@ -1879,9 +1843,8 @@ mod tests {
         }))
         .expect("Agent SDK CLI request should deserialize");
 
-        let body =
-            transform_claude_request_in(&req, "test-project", false, None, "test-session", None)
-                .expect("Agent SDK CLI request should transform");
+        let body = transform_claude_request_in(&req, false, "test-session")
+            .expect("Agent SDK CLI request should transform");
         let system_parts = body["request"]["systemInstruction"]["parts"]
             .as_array()
             .expect("system instruction should contain parts");
@@ -1915,9 +1878,8 @@ mod tests {
         }))
         .expect("Claude Code CLI request should deserialize");
 
-        let body =
-            transform_claude_request_in(&req, "test-project", false, None, "test-session", None)
-                .expect("Claude Code CLI request should transform");
+        let body = transform_claude_request_in(&req, false, "test-session")
+            .expect("Claude Code CLI request should transform");
         let system_parts = body["request"]["systemInstruction"]["parts"]
             .as_array()
             .expect("system instruction should contain parts");
@@ -1940,9 +1902,8 @@ mod tests {
         }))
         .expect("request should deserialize");
 
-        let body =
-            transform_claude_request_in(&req, "test-project", false, None, "test-session", None)
-                .expect("request should transform");
+        let body = transform_claude_request_in(&req, false, "test-session")
+            .expect("request should transform");
         let gen_config = &body["request"]["generationConfig"];
         assert!(
             gen_config.get("stopSequences").is_none(),
@@ -2022,12 +1983,11 @@ mod tests {
             tool_choice: None,
         };
 
-        let result =
-            transform_claude_request_in(&req, "test-project", false, None, "test_session", None);
+        let result = transform_claude_request_in(&req, false, "test_session");
         assert!(result.is_ok());
 
         let body = result.unwrap();
-        assert_eq!(body["project"], "test-project");
+        assert_eq!(body["project"], "aicode-consumers");
         assert!(body["requestId"].as_str().unwrap().starts_with("agent/"));
     }
 
@@ -2124,8 +2084,7 @@ mod tests {
             tool_choice: None,
         };
 
-        let result =
-            transform_claude_request_in(&req, "test-project", false, None, "test_session", None);
+        let result = transform_claude_request_in(&req, false, "test_session");
         assert!(result.is_ok());
 
         let body = result.unwrap();
@@ -2199,13 +2158,12 @@ mod tests {
             tool_choice: None,
         };
 
-        let result =
-            transform_claude_request_in(&req, "test-project", false, None, "test_session", None);
+        let result = transform_claude_request_in(&req, false, "test_session");
         assert!(result.is_ok());
 
         // 验证请求成功转换
         let body = result.unwrap();
-        assert_eq!(body["project"], "test-project");
+        assert_eq!(body["project"], "aicode-consumers");
 
         // 注意: cache_control 的清理发生在内部,我们无法直接从 JSON 输出验证
         // 但如果没有清理,后续发送到 Anthropic API 时会报错
@@ -2277,8 +2235,7 @@ mod tests {
             tool_choice: None,
         };
 
-        let result =
-            transform_claude_request_in(&req, "test-project", false, None, "test_session", None);
+        let result = transform_claude_request_in(&req, false, "test_session");
         assert!(result.is_ok());
 
         let body = result.unwrap();
@@ -2340,14 +2297,7 @@ mod tests {
             tool_choice: None,
         };
 
-        let result = transform_claude_request_in(
-            &req,
-            "test-project",
-            false,
-            None,
-            "test_session_non_thinking",
-            None,
-        );
+        let result = transform_claude_request_in(&req, false, "test_session_non_thinking");
         assert!(result.is_ok());
 
         let body = result.unwrap();
@@ -2406,14 +2356,8 @@ mod tests {
             tool_choice: None,
         };
 
-        let result = transform_claude_request_in(
-            &req,
-            "test-project",
-            false,
-            None,
-            "test_session_empty_content_fix_unique",
-            None,
-        );
+        let result =
+            transform_claude_request_in(&req, false, "test_session_empty_content_fix_unique");
         assert!(result.is_ok(), "Transformation failed");
         let body = result.unwrap();
         let contents = body["request"]["contents"].as_array().unwrap();
@@ -2458,8 +2402,7 @@ mod tests {
             tool_choice: None,
         };
 
-        let result =
-            transform_claude_request_in(&req, "test-project", false, None, "test_session", None);
+        let result = transform_claude_request_in(&req, false, "test_session");
         assert!(result.is_ok());
         let body = result.unwrap();
         let parts = body["request"]["contents"][0]["parts"].as_array().unwrap();
@@ -2668,8 +2611,7 @@ mod tests {
             tool_choice: None,
         };
 
-        let result =
-            transform_claude_request_in(&req, "test-v", false, None, "test_session", None).unwrap();
+        let result = transform_claude_request_in(&req, false, "test_session").unwrap();
         // Official pipeline topology populates official default maxOutputTokens (65536)
         let gen_config = &result["request"]["generationConfig"];
         let max_output = gen_config.get("maxOutputTokens").and_then(Value::as_i64);
@@ -2709,8 +2651,7 @@ mod tests {
         };
 
         // Transform
-        let result =
-            transform_claude_request_in(&req, "proj", false, None, "test_session", None).unwrap();
+        let result = transform_claude_request_in(&req, false, "test_session").unwrap();
         let gen_config = &result["request"]["generationConfig"];
 
         // thinkingConfig should be present (not forced disabled)
@@ -2756,8 +2697,7 @@ mod tests {
         };
 
         // Transform
-        let result =
-            transform_claude_request_in(&req, "proj", false, None, "test_session", None).unwrap();
+        let result = transform_claude_request_in(&req, false, "test_session").unwrap();
         let gen_config = &result["request"]["generationConfig"];
 
         // thinkingConfig SHOULD be injected because of default-on logic
@@ -2806,9 +2746,7 @@ mod tests {
         };
 
         // 3. Transform request
-        let result =
-            transform_claude_request_in(&req, "test-proj", false, None, "test_session", None)
-                .unwrap();
+        let result = transform_claude_request_in(&req, false, "test_session").unwrap();
 
         // 4. Verify thinkingConfig has includeThoughts: false
         let gen_config = result["request"]["generationConfig"]
@@ -2870,9 +2808,7 @@ mod tests {
         };
 
         // Transform
-        let result =
-            transform_claude_request_in(&req, "test-proj", false, None, "test_session", None)
-                .unwrap();
+        let result = transform_claude_request_in(&req, false, "test_session").unwrap();
 
         let gen_config = result["request"]["generationConfig"].as_object().unwrap();
         let thinking_config = gen_config["thinkingConfig"].as_object().unwrap();
@@ -3153,9 +3089,8 @@ mod tests {
             tool_choice: None,
         };
 
-        let result =
-            transform_claude_request_in(&req, "test-proj", false, None, "test-session", None)
-                .expect("Transform should succeed");
+        let result = transform_claude_request_in(&req, false, "test-session")
+            .expect("Transform should succeed");
 
         let contents = result["request"]["contents"]
             .as_array()
@@ -3245,9 +3180,8 @@ mod tests {
             tool_choice: None,
         };
 
-        let result =
-            transform_claude_request_in(&req, "test-proj", false, None, "test-session", None)
-                .expect("Transform should succeed");
+        let result = transform_claude_request_in(&req, false, "test-session")
+            .expect("Transform should succeed");
 
         let contents = result["request"]["contents"]
             .as_array()
@@ -3337,15 +3271,8 @@ mod tests {
             tool_choice: None,
         };
 
-        let result = transform_claude_request_in(
-            &req,
-            "test-proj",
-            false,
-            None,
-            "test-session-foreign",
-            None,
-        )
-        .expect("Transform should succeed");
+        let result = transform_claude_request_in(&req, false, "test-session-foreign")
+            .expect("Transform should succeed");
 
         let contents = result["request"]["contents"]
             .as_array()
@@ -3422,9 +3349,8 @@ mod tests {
             tool_choice: None,
         };
 
-        let result =
-            transform_claude_request_in(&req, "test-proj", false, None, "test-session", None)
-                .expect("Transform must not fail on corrupt images");
+        let result = transform_claude_request_in(&req, false, "test-session")
+            .expect("Transform must not fail on corrupt images");
 
         let contents = result["request"]["contents"].as_array().unwrap();
         let user_parts = contents[0]["parts"].as_array().unwrap();
@@ -3468,9 +3394,7 @@ mod tests {
             tool_choice: None,
         };
 
-        let result =
-            transform_claude_request_in(&req, "test-proj", false, None, "test-session", None)
-                .unwrap();
+        let result = transform_claude_request_in(&req, false, "test-session").unwrap();
 
         let gen_config = &result["request"]["generationConfig"];
         assert!(
@@ -3509,9 +3433,7 @@ mod tests {
             tool_choice: None,
         };
 
-        let result =
-            transform_claude_request_in(&req, "test-proj", false, None, "test-session", None)
-                .unwrap();
+        let result = transform_claude_request_in(&req, false, "test-session").unwrap();
 
         let gen_config = &result["request"]["generationConfig"];
         let thinking_config = gen_config
@@ -3575,9 +3497,8 @@ mod tests {
         }))
         .expect("ClaudeRequest should deserialize");
 
-        let body =
-            transform_claude_request_in(&req, "test-project", false, None, "test-session", None)
-                .expect("Request should transform");
+        let body = transform_claude_request_in(&req, false, "test-session")
+            .expect("Request should transform");
         let system_parts = body["request"]["systemInstruction"]["parts"]
             .as_array()
             .expect("system instruction should contain parts");
@@ -3634,9 +3555,8 @@ mod tests {
         }))
         .expect("ClaudeRequest should deserialize");
 
-        let body =
-            transform_claude_request_in(&req, "test-project", false, None, "test-session", None)
-                .expect("Request should transform");
+        let body = transform_claude_request_in(&req, false, "test-session")
+            .expect("Request should transform");
         let contents = body["request"]["contents"]
             .as_array()
             .expect("contents array");
@@ -3688,9 +3608,8 @@ mod tests {
         }))
         .expect("ClaudeRequest should deserialize");
 
-        let body =
-            transform_claude_request_in(&req, "test-project", false, None, "test-session", None)
-                .expect("Request should transform");
+        let body = transform_claude_request_in(&req, false, "test-session")
+            .expect("Request should transform");
         let contents = body["request"]["contents"]
             .as_array()
             .expect("contents array");
@@ -3742,9 +3661,8 @@ mod tests {
         }))
         .expect("ClaudeRequest should deserialize");
 
-        let body =
-            transform_claude_request_in(&req, "test-project", false, None, "test-session", None)
-                .expect("Request should transform");
+        let body = transform_claude_request_in(&req, false, "test-session")
+            .expect("Request should transform");
         let thinking = &body["request"]["generationConfig"]["thinkingConfig"];
         assert_eq!(thinking["includeThoughts"], true);
         assert_eq!(thinking["thinkingLevel"], "HIGH");
@@ -3776,9 +3694,8 @@ mod tests {
         }))
         .expect("ClaudeRequest should deserialize");
 
-        let body =
-            transform_claude_request_in(&req, "test-project", false, None, "test-session", None)
-                .expect("Request should transform");
+        let body = transform_claude_request_in(&req, false, "test-session")
+            .expect("Request should transform");
         let thinking = &body["request"]["generationConfig"]["thinkingConfig"];
         assert_eq!(thinking["thinkingLevel"], "HIGH");
 

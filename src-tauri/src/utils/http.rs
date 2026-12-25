@@ -63,9 +63,7 @@ fn acquire(key: ClientKey) -> Client {
 /// **为什么必须存在**：`create_base_client` / `create_standard_client` 只在**构建时**
 /// 读取一次 `load_app_config().proxy.upstream_proxy`。这些客户端此前是 `Lazy` 静态值 ——
 /// 首次使用即定型、永不重建，于是用户在运行期间改动上游代理后，
-/// 主请求路径已热更新（`UpstreamClient::rebuild_default_client`），
-/// 但这些共享客户端仍带着**旧代理**继续跑：表现为「改完代理，聊天正常，
-/// 但 token 刷新 / 配额刷新 / 项目解析（loadCodeAssist）一直失败」，
+/// 这些共享客户端仍带着**旧代理**继续跑（更新检查、版本探测等会一直失败），
 /// 必须重启应用才能恢复。
 ///
 /// 调用点：`AxumServer::update_proxy`（上游代理热更新）。
@@ -113,8 +111,7 @@ fn apply_upstream_proxy(builder: rquest::ClientBuilder, label: &str) -> rquest::
     if let Ok(config) = load_app_config() {
         let proxy_config = config.proxy.upstream_proxy;
         if proxy_config.enabled && !proxy_config.url.is_empty() {
-            let redacted =
-                crate::proxy::proxy_pool::ProxyPoolManager::redact_proxy_url(&proxy_config.url);
+            let redacted = crate::proxy::config::redact_proxy_url(&proxy_config.url);
             match Proxy::all(&proxy_config.url) {
                 Ok(proxy) => {
                     tracing::info!("{} enabled upstream proxy: {}", label, redacted);

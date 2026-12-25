@@ -8,7 +8,7 @@
 #
 # 参数：
 #   -Version      指定版本（默认最新 release）
-#   -InstallDir   安装目录，默认 $env:LOCALAPPDATA\AntigravityServer
+#   -InstallDir   安装目录，默认 $env:LOCALAPPDATA\AgyAcpServer
 #   -DryRun       只打印操作
 #   -AssetDir     本地资产目录（测试用），含 headless 包
 #   -Repo         仓库（默认 saltedFishAzhen/agy-acp；fork 测试时可覆盖）
@@ -30,7 +30,7 @@ $ProgressPreference = 'SilentlyContinue'
 $script:ReleaseVersion = ""
 
 if ([string]::IsNullOrWhiteSpace($InstallDir)) {
-    $InstallDir = Join-Path $env:LOCALAPPDATA "AntigravityServer"
+    $InstallDir = Join-Path $env:LOCALAPPDATA "AgyAcpServer"
 }
 
 function Info    { Write-Host "[INFO] $args" -ForegroundColor Cyan }
@@ -189,7 +189,7 @@ try {
     Get-ReleaseVersion
 
     $base = "https://github.com/$Repo/releases/download/v$($script:ReleaseVersion)"
-    $archive = "antigravity-server-windows-x64.tar.gz"
+    $archive = "agy-acp-server-windows-x64.tar.gz"
     $checksum = "$archive.sha256"
 
     $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ag-headless-" + [guid]::NewGuid().ToString("N"))
@@ -207,16 +207,16 @@ try {
 
         if (-not $DryRun) {
             if (-not (Test-Path (Join-Path $src "dist\index.html"))) { Fail "包中缺少 dist/index.html" }
-            if (-not (Test-Path (Join-Path $src "antigravity-server.exe"))) { Fail "包中缺少 antigravity-server.exe" }
+            if (-not (Test-Path (Join-Path $src "agy-acp-server.exe"))) { Fail "包中缺少 agy-acp-server.exe" }
         }
 
         if (-not $DryRun) {
             New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-            $finalBin = Join-Path $InstallDir "antigravity-server.exe"
+            $finalBin = Join-Path $InstallDir "agy-acp-server.exe"
             try {
-                Copy-Item -LiteralPath (Join-Path $src "antigravity-server.exe") -Destination $finalBin -Force
+                Copy-Item -LiteralPath (Join-Path $src "agy-acp-server.exe") -Destination $finalBin -Force
             } catch {
-                Fail "复制二进制失败，可能 antigravity-server.exe 正在运行，请先停止进程: $_"
+                Fail "复制二进制失败，可能 agy-acp-server.exe 正在运行，请先停止进程: $_"
             }
             $distNew = Join-Path $InstallDir "dist.new"
             if (Test-Path $distNew) { Remove-Item -LiteralPath $distNew -Recurse -Force }
@@ -237,9 +237,9 @@ try {
         Write-Host "1) WebUI + API 模式（默认监听 0.0.0.0:8045）："
         Write-Host "   `$env:ABV_API_KEY = `"your-key`""
         Write-Host "   `$env:ABV_DATA_DIR = `"$InstallDir\data`""
-        Write-Host "   & `"$InstallDir\antigravity-server.exe`" -p 8045"
+        Write-Host "   & `"$InstallDir\agy-acp-server.exe`" -p 8045"
         Write-Host ""
-        Write-Host "2) 纯代理模式：`$env:ABV_API_KEY=`"your-key`"; & `"$InstallDir\antigravity-server.exe`" --no-web -p 8045"
+        Write-Host "2) 纯代理模式：`$env:ABV_API_KEY=`"your-key`"; & `"$InstallDir\agy-acp-server.exe`" --no-web -p 8045"
         Write-Host ""
         Write-Host "3) 安全提示："
         Write-Host "   - headless 默认绑定 0.0.0.0，生产环境务必设置 ABV_API_KEY"

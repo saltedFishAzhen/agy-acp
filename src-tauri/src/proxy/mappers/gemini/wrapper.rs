@@ -4,15 +4,8 @@ use serde_json::{json, Value};
 /// 包装请求体为 v1internal 格式
 pub fn wrap_request_v2(
     body: &Value,
-    project_id: &str,
     mapped_model: &str,
-    account_id: Option<&str>,
     session_id: Option<&str>,
-    token: Option<&crate::proxy::token_manager::ProxyToken>, // [NEW] 动态规格注入
-    _token_manager: Option<&std::sync::Arc<crate::proxy::TokenManager>>,
-    // 内容压缩已不再在网关执行。参数保留，避免改动各协议调用点。
-    _upstream: Option<&std::sync::Arc<crate::proxy::upstream::client::UpstreamClient>>,
-    upstream_session_id: Option<&str>,
     is_retry: bool,
 ) -> Value {
     // 优先使用传入的 mapped_model，其次尝试从 body 获取
@@ -200,7 +193,7 @@ pub fn wrap_request_v2(
                             .map(str::to_string);
 
                         // [2026-09-27] 占位思考块直接丢弃（不写思考块）。
-                        // 官方样本（baogao.txt）9/24 轮是「无思考块 + 锚点带签名」，
+                        // 官方抓包样本9/24 轮是「无思考块 + 锚点带签名」，
                         // 空 / "." / "..." / 空格 / "·" 等占位思考无信息量，不出站。
                         let is_placeholder =
                             crate::proxy::thinking_store::is_placeholder_thought(text);
@@ -475,7 +468,6 @@ pub fn wrap_request_v2(
                     client_switch,
                     client_level.as_deref(),
                     client_budget_for_pipeline,
-                    token,
                 );
             if let serde_json::Value::Object(map) = gc_val {
                 *gen_config = map;
@@ -724,18 +716,9 @@ pub fn wrap_request_v2(
     // [REMOVED v4.8.2] toolConfig / tool_config 双写已移除：官方 Antigravity 报文不带该字段，
     // 且 camelCase 与 snake_case 双份会写出一对矛盾配置 (VALIDATED)。已在协议无关节点统一移除。
 
-    // [ADDED v4.1.24] 注入基于账号的稳定 sessionId
-    // [FIX session-1M] 混入对话指纹与代数,不同对话隔离服务端会话,1M 累计报错后 bump 自愈
-    let sid = session_id.or(upstream_session_id).unwrap_or("default");
-    if let Some(account_id_str) = account_id {
-        crate::proxy::common::session::apply_upstream_session(
-            &mut inner_request,
-            account_id_str,
-            sid,
-        );
-    }
+    let sid = session_id.unwrap_or("default");
 
-    // [NEW] 1. requestId：官方 5 段形态，三适配器共用。
+    // requestId：官方 5 段形态，三适配器共用。
     // 含 unixMs 保证幂等隔离（避免重试命中上一次的 429 / 旧缓存），形态也与其他入口一致。
     let step = inner_request
         .get("contents")
@@ -746,27 +729,7 @@ pub fn wrap_request_v2(
         crate::proxy::mappers::common_utils::build_official_request_id(sid, step)
     });
 
-    // [NEW] 2. 动态 userAgent 仿真 (支持 jetski)
-    // 企业 / GCP 账号（非 gmail 邮箱）在官方 Go Worker 中使用 jetski 指纹。
-    // 判定由 common_utils 统一提供 —— 三适配器必须共用，否则同一账号指纹漂移。
-    let (official_user_agent, official_ide_type) =
-        crate::proxy::mappers::common_utils::resolve_official_fingerprint(token);
-
-    // [NEW] 如果是 loadCodeAssist 请求，注入 metadata 字段对齐官方
-    if final_model_name == "loadCodeAssist" || inner_request.get("metadata").is_some() {
-        let metadata = inner_request
-            .as_object_mut()
-            .unwrap()
-            .entry("metadata")
-            .or_insert(json!({}));
-        if let Some(m_obj) = metadata.as_object_mut() {
-            if m_obj.get("ideType").is_none() {
-                m_obj.insert("ideType".to_string(), json!(official_ide_type));
-            }
-        }
-    }
-
-    // [NEW] 3. 动态判断是否需要 agent requestType
+    // 动态判断是否需要 agent requestType
     // 对齐官方语言服务原生设计：只有存在工具定义 (tools) 或包含工具调用上下文时才进入 agent 模式。
     // 普通问答、纯文本补全不注入 requestType: "agent"，避开 Google 后端针对 Agent 资源池的过载限流。
     let has_tools = inner_request
@@ -791,23 +754,15 @@ pub fn wrap_request_v2(
     let reordered_inner = inner_request;
 
     let mut final_request_obj = json!({
-        "project": project_id,
         "requestId": official_request_id,
         "request": reordered_inner,
         "model": config.final_model,
-        "userAgent": official_user_agent,
     });
 
     if config.request_type == "image_gen" {
         final_request_obj["requestType"] = json!("image_gen");
-    } else if is_agent_request && config.request_type != "none" {
+    } else if is_agent_request {
         final_request_obj["requestType"] = json!(&config.request_type);
-    }
-
-    if let Some(tok) = token {
-        if tok.is_paygo() {
-            final_request_obj["enabledCreditTypes"] = json!(["GOOGLE_ONE_AI"]);
-        }
     }
 
     crate::proxy::pipeline::InboundThinkingPipeline::align_official_envelope(
@@ -845,7 +800,7 @@ mod test_fixes {
             }]
         });
 
-        let result = wrap_request(&body, "proj", "gemini-pro", None, Some(session_id), None);
+        let result = wrap_request(&body, "gemini-pro", Some(session_id));
         let injected_sig = result["request"]["contents"][0]["parts"][0]["thoughtSignature"]
             .as_str()
             .unwrap();
@@ -871,7 +826,7 @@ mod test_fixes {
             }]
         });
 
-        let result = wrap_request(&body, "proj", "gemini-pro", None, None, None);
+        let result = wrap_request(&body, "gemini-pro", None);
         let part = &result["request"]["contents"][0]["parts"][0];
         assert_eq!(
             part["thoughtSignature"].as_str(),
@@ -928,26 +883,8 @@ pub fn inject_ids_to_response(response: &mut Value, model_name: &str) {
     }
 }
 
-pub fn wrap_request(
-    body: &Value,
-    project_id: &str,
-    mapped_model: &str,
-    account_id: Option<&str>,
-    session_id: Option<&str>,
-    token: Option<&crate::proxy::token_manager::ProxyToken>,
-) -> Value {
-    wrap_request_v2(
-        body,
-        project_id,
-        mapped_model,
-        account_id,
-        session_id,
-        token,
-        None, // token_manager：不带 → Layer-3 本就不会触发
-        None, // upstream：同上，无需客户端
-        None,
-        false,
-    )
+pub fn wrap_request(body: &Value, mapped_model: &str, session_id: Option<&str>) -> Value {
+    wrap_request_v2(body, mapped_model, session_id, false)
 }
 #[cfg(test)]
 static TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -964,8 +901,8 @@ mod tests {
             "contents": [{"role": "user", "parts": [{"text": "Hi"}]}]
         });
 
-        let result = wrap_request(&body, "test-project", "gemini-2.5-flash", None, None, None);
-        assert_eq!(result["project"], "test-project");
+        let result = wrap_request(&body, "gemini-2.5-flash", None);
+        assert_eq!(result["project"], "aicode-consumers");
         assert_eq!(result["model"], "gemini-2.5-flash");
         assert!(result["requestId"].as_str().unwrap().starts_with("agent/"));
     }
@@ -990,7 +927,7 @@ mod tests {
             "messages": []
         });
 
-        let result = wrap_request(&body, "test-proj", "gemini-pro", None, None, None);
+        let result = wrap_request(&body, "gemini-pro", None);
 
         // 验证没有多余注入的 systemInstruction
         assert!(result
@@ -1023,14 +960,7 @@ mod tests {
         );
 
         // Test with Flash model
-        let result = wrap_request(
-            &body,
-            "test-proj",
-            "gemini-2.0-flash-thinking-exp",
-            None,
-            None,
-            None,
-        );
+        let result = wrap_request(&body, "gemini-2.0-flash-thinking-exp", None);
         let req = result.get("request").unwrap();
         let gen_config = req.get("generationConfig").unwrap();
 
@@ -1050,14 +980,7 @@ mod tests {
                 }
             }
         });
-        let result_pro = wrap_request(
-            &body_pro,
-            "test-proj",
-            "gemini-2.0-pro-exp",
-            None,
-            None,
-            None,
-        );
+        let result_pro = wrap_request(&body_pro, "gemini-2.0-pro-exp", None);
         // 新规则：Pro 模型不再显式下发 thinkingBudget（交服务端默认）
         assert!(
             result_pro["request"]["generationConfig"]["thinkingConfig"]
@@ -1092,14 +1015,7 @@ mod tests {
             "contents": [{"role": "user", "parts": [{"text": "Draw a cat"}]}]
         });
 
-        let result = wrap_request(
-            &body,
-            "test-proj",
-            "gemini-3-pro-image-2k",
-            None,
-            None,
-            None,
-        );
+        let result = wrap_request(&body, "gemini-3-pro-image-2k", None);
         let req = result.get("request").unwrap();
         let gen_config = req.get("generationConfig").unwrap();
 
@@ -1118,7 +1034,7 @@ mod tests {
             }
         });
 
-        let result = wrap_request(&body, "test-proj", "gemini-pro", None, None, None);
+        let result = wrap_request(&body, "gemini-pro", None);
         let sys = result
             .get("request")
             .unwrap()
@@ -1143,7 +1059,7 @@ mod tests {
             }
         });
 
-        let result = wrap_request(&body, "test-proj", "gemini-pro", None, None, None);
+        let result = wrap_request(&body, "gemini-pro", None);
         let sys = result
             .get("request")
             .unwrap()
@@ -1175,7 +1091,7 @@ mod tests {
             "contents": [{"parts": parts}]
         });
 
-        let result = wrap_request(&body, "test-proj", "gemini-3-pro-image", None, None, None);
+        let result = wrap_request(&body, "gemini-3-pro-image", None);
 
         let request = result.get("request").unwrap();
         let contents = request.get("contents").unwrap().as_array().unwrap();
@@ -1221,7 +1137,7 @@ mod tests {
         });
 
         // Test with Pro model
-        let result = wrap_request(&body, "test-proj", "gemini-3-pro-preview", None, None, None);
+        let result = wrap_request(&body, "gemini-3-pro-preview", None);
         let req = result.get("request").unwrap();
         let gen_config = req.get("generationConfig").unwrap();
 
@@ -1266,7 +1182,7 @@ mod tests {
                 "messages": [{"role": "user", "content": "hi"}]
             });
 
-            let result = wrap_request(&body, "proj", "claude-sonnet-4-6", None, None, None);
+            let result = wrap_request(&body, "claude-sonnet-4-6", None);
             let req = result.get("request").unwrap();
 
             // 1. 确保根目录没有 thinking
@@ -1309,14 +1225,7 @@ mod tests {
                 "contents": [{"role": "user", "parts": [{"text": "hi"}]}]
             });
 
-            let result = wrap_request(
-                &body,
-                "proj",
-                "gemini-2.0-flash-thinking-exp",
-                None,
-                None,
-                None,
-            );
+            let result = wrap_request(&body, "gemini-2.0-flash-thinking-exp", None);
             let req = result.get("request").unwrap();
             let gen_config = req.get("generationConfig").unwrap();
             let thinking_config = gen_config.get("thinkingConfig").unwrap();
@@ -1353,7 +1262,7 @@ mod tests {
         });
 
         // Test with Pro-preview model (should NOT auto-inject to avoid 400)
-        let result = wrap_request(&body, "test-proj", "gemini-3-pro-preview", None, None, None);
+        let result = wrap_request(&body, "gemini-3-pro-preview", None);
         let req = result.get("request").unwrap();
         let gen_config = req.get("generationConfig").unwrap();
 
@@ -1368,7 +1277,7 @@ mod tests {
             "model": "gemini-3-pro",
             "generationConfig": {}
         });
-        let result_std = wrap_request(&body_std, "test-proj", "gemini-3-pro", None, None, None);
+        let result_std = wrap_request(&body_std, "gemini-3-pro", None);
         let gen_config_std = result_std
             .get("request")
             .unwrap()
@@ -1391,7 +1300,7 @@ mod tests {
             "prompt": "Test"
         });
 
-        let result_1 = wrap_request(&body_1, "test-proj", "gemini-3-pro-image", None, None, None);
+        let result_1 = wrap_request(&body_1, "gemini-3-pro-image", None);
         let req_1 = result_1.get("request").unwrap();
         let gen_config_1 = req_1.get("generationConfig").unwrap();
         let image_config_1 = gen_config_1.get("imageConfig").unwrap();
@@ -1407,7 +1316,7 @@ mod tests {
              "prompt": "Test"
         });
 
-        let result_2 = wrap_request(&body_2, "test-proj", "gemini-3-pro-image", None, None, None);
+        let result_2 = wrap_request(&body_2, "gemini-3-pro-image", None);
         let req_2 = result_2.get("request").unwrap();
         let image_config_2 = req_2["generationConfig"]["imageConfig"]
             .as_object()
@@ -1491,7 +1400,7 @@ mod tests {
             }
         });
 
-        let wrapped = wrap_request(&body, "test-proj", "gemini-3-pro", None, None, None);
+        let wrapped = wrap_request(&body, "gemini-3-pro", None);
         let contents = wrapped["request"]["contents"].as_array().unwrap();
         let model_msg = &contents[0];
         let parts = model_msg["parts"].as_array().unwrap();
@@ -1519,14 +1428,7 @@ mod tests {
                 "thinkingConfig": { "thinkingLevel": "LOW" }
             }
         });
-        let wrapped = wrap_request(
-            &req_high,
-            "test-p",
-            "gemini-3.7-flash-high",
-            None,
-            None,
-            None,
-        );
+        let wrapped = wrap_request(&req_high, "gemini-3.7-flash-high", None);
         let tc = &wrapped["request"]["generationConfig"]["thinkingConfig"];
         assert_eq!(tc["thinkingBudget"], -1);
         assert!(tc.get("thinkingLevel").is_none());
@@ -1538,14 +1440,7 @@ mod tests {
                 "thinkingConfig": { "thinkingLevel": "HIGH" }
             }
         });
-        let wrapped = wrap_request(
-            &req_flash_high,
-            "test-p",
-            "gemini-3-flash",
-            None,
-            None,
-            None,
-        );
+        let wrapped = wrap_request(&req_flash_high, "gemini-3-flash", None);
         let tc = &wrapped["request"]["generationConfig"]["thinkingConfig"];
         assert_eq!(tc["thinkingLevel"], "HIGH");
         assert!(tc.get("thinkingBudget").is_none());
@@ -1556,7 +1451,7 @@ mod tests {
                 "thinkingConfig": { "thinkingLevel": "LOW" }
             }
         });
-        let wrapped = wrap_request(&req_flash_low, "test-p", "gemini-3-flash", None, None, None);
+        let wrapped = wrap_request(&req_flash_low, "gemini-3-flash", None);
         let tc = &wrapped["request"]["generationConfig"]["thinkingConfig"];
         assert_eq!(tc["thinkingLevel"], "LOW");
         assert!(tc.get("thinkingBudget").is_none());
@@ -1568,14 +1463,7 @@ mod tests {
                 "thinkingConfig": { "thinkingLevel": "NONE" }
             }
         });
-        let wrapped = wrap_request(
-            &req_flash_none,
-            "test-p",
-            "gemini-3-flash",
-            None,
-            None,
-            None,
-        );
+        let wrapped = wrap_request(&req_flash_none, "gemini-3-flash", None);
         let tc = &wrapped["request"]["generationConfig"]["thinkingConfig"];
         assert_eq!(tc["includeThoughts"], false);
         assert_eq!(tc["thinkingBudget"], 0);
@@ -1584,14 +1472,7 @@ mod tests {
         let req_flash_empty = json!({
             "contents": [{"role": "user", "parts": [{"text": "hi"}]}]
         });
-        let wrapped = wrap_request(
-            &req_flash_empty,
-            "test-p",
-            "gemini-3-flash",
-            None,
-            None,
-            None,
-        );
+        let wrapped = wrap_request(&req_flash_empty, "gemini-3-flash", None);
         let tc = &wrapped["request"]["generationConfig"]["thinkingConfig"];
         assert_eq!(tc["thinkingLevel"], "HIGH");
         assert!(tc.get("thinkingBudget").is_none());
@@ -1603,14 +1484,7 @@ mod tests {
                 "thinkingConfig": { "thinkingBudget": 12345 }
             }
         });
-        let wrapped = wrap_request(
-            &req_flash_custom_budget,
-            "test-p",
-            "gemini-3-flash",
-            None,
-            None,
-            None,
-        );
+        let wrapped = wrap_request(&req_flash_custom_budget, "gemini-3-flash", None);
         let tc = &wrapped["request"]["generationConfig"]["thinkingConfig"];
         assert_eq!(tc["thinkingLevel"], "HIGH");
         assert!(tc.get("thinkingBudget").is_none());
@@ -1621,14 +1495,7 @@ mod tests {
                 "thinkingConfig": { "thinkingLevel": "HIGH", "thinkingBudget": 1234 }
             }
         });
-        let wrapped = wrap_request(
-            &req_flash_high_custom_budget,
-            "test-p",
-            "gemini-3-flash",
-            None,
-            None,
-            None,
-        );
+        let wrapped = wrap_request(&req_flash_high_custom_budget, "gemini-3-flash", None);
         let tc = &wrapped["request"]["generationConfig"]["thinkingConfig"];
         assert_eq!(tc["thinkingLevel"], "HIGH");
         assert!(tc.get("thinkingBudget").is_none());
@@ -1653,7 +1520,7 @@ mod tests {
                 }
             }
         });
-        let wrapped = wrap_request(&req_dynamic, "test-p", "gemini-3-flash", None, None, None);
+        let wrapped = wrap_request(&req_dynamic, "gemini-3-flash", None);
         let tc = &wrapped["request"]["generationConfig"]["thinkingConfig"];
         assert_eq!(tc["includeThoughts"], true);
         assert_eq!(tc["thinkingLevel"], "HIGH");
@@ -1669,7 +1536,7 @@ mod tests {
                 "thinkingConfig": { "thinkingBudget": -1 }
             }
         });
-        let wrapped = wrap_request(&req_bare_neg1, "test-p", "gemini-3-flash", None, None, None);
+        let wrapped = wrap_request(&req_bare_neg1, "gemini-3-flash", None);
         let tc = &wrapped["request"]["generationConfig"]["thinkingConfig"];
         assert_eq!(tc["includeThoughts"], true);
         assert_eq!(tc["thinkingLevel"], "HIGH");
@@ -1686,21 +1553,14 @@ mod tests {
                 "generationConfig": { "thinkingConfig": { "includeThoughts": true, "thinkingBudget": 0 } }
             }),
         ] {
-            let wrapped = wrap_request(&req_zero, "test-p", "gemini-3-flash", None, None, None);
+            let wrapped = wrap_request(&req_zero, "gemini-3-flash", None);
             let tc = &wrapped["request"]["generationConfig"]["thinkingConfig"];
             assert_eq!(tc["includeThoughts"], false);
             assert_eq!(tc["thinkingBudget"], 0);
         }
 
         // 4. 预算通道模型（gemini-3.7-flash-high）收到 thinkingBudget=-1：保持思考开启（thinkingBudget=-1）
-        let wrapped_budget_model = wrap_request(
-            &req_dynamic,
-            "test-p",
-            "gemini-3.7-flash-high",
-            None,
-            None,
-            None,
-        );
+        let wrapped_budget_model = wrap_request(&req_dynamic, "gemini-3.7-flash-high", None);
         let tc = &wrapped_budget_model["request"]["generationConfig"]["thinkingConfig"];
         assert_eq!(tc["includeThoughts"], true);
         assert_eq!(tc["thinkingBudget"], -1);
@@ -1721,7 +1581,7 @@ mod tests {
                 }
             }),
         ] {
-            let wrapped = wrap_request(&req_false, "test-p", "gemini-3-flash", None, None, None);
+            let wrapped = wrap_request(&req_false, "gemini-3-flash", None);
             let tc = &wrapped["request"]["generationConfig"]["thinkingConfig"];
             assert_eq!(tc["includeThoughts"], false);
             assert_eq!(tc["thinkingBudget"], 0);
@@ -1763,7 +1623,7 @@ mod tests {
             .insert("default".to_string(), "medium".to_string());
         crate::proxy::config::update_thinking_budget_config(cfg);
 
-        let wrapped = wrap_request(&snake_req, "test-p", "gemini-3.8-flash", None, None, None);
+        let wrapped = wrap_request(&snake_req, "gemini-3.8-flash", None);
         let inner = &wrapped["request"];
         assert!(inner.get("generation_config").is_none());
         assert_eq!(
@@ -1777,14 +1637,7 @@ mod tests {
             "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
             "generationConfig": {}
         });
-        let wrapped_preview = wrap_request(
-            &preview_req,
-            "test-p",
-            "gemini-3-pro-preview",
-            None,
-            None,
-            None,
-        );
+        let wrapped_preview = wrap_request(&preview_req, "gemini-3-pro-preview", None);
         let preview_tc = &wrapped_preview["request"]["generationConfig"]["thinkingConfig"];
         assert_eq!(preview_tc["includeThoughts"], true);
 
@@ -1802,14 +1655,7 @@ mod tests {
                 }
             }
         });
-        let wrapped_history = wrap_request(
-            &preview_thought_history,
-            "test-p",
-            "gemini-3-pro-preview",
-            None,
-            None,
-            None,
-        );
+        let wrapped_history = wrap_request(&preview_thought_history, "gemini-3-pro-preview", None);
         let history_parts = wrapped_history["request"]["contents"][1]["parts"]
             .as_array()
             .expect("model history parts");
@@ -1833,14 +1679,7 @@ mod tests {
             "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
             "generationConfig": {}
         });
-        let wrapped_gpt_oss = wrap_request(
-            &gpt_oss_req,
-            "test-p",
-            "gpt-oss-120b-medium",
-            None,
-            None,
-            None,
-        );
+        let wrapped_gpt_oss = wrap_request(&gpt_oss_req, "gpt-oss-120b-medium", None);
         let gpt_oss_tc = &wrapped_gpt_oss["request"]["generationConfig"]["thinkingConfig"];
         assert_eq!(gpt_oss_tc["includeThoughts"], false);
         assert_eq!(gpt_oss_tc["thinkingBudget"], 0);

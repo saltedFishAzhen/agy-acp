@@ -339,162 +339,18 @@ pub fn get_supported_models() -> Vec<String> {
         .collect()
 }
 
-/// 动态获取所有可用模型列表 (全账号池实际支持模型的并集 + 档位后缀自动派生无后缀裸模型 ID)
-pub async fn get_all_dynamic_models(
-    custom_mapping: &tokio::sync::RwLock<std::collections::HashMap<String, String>>,
-    token_manager: Option<&crate::proxy::token_manager::TokenManager>,
-    only_raw_quota_models: bool,
-) -> Vec<String> {
-    get_all_dynamic_models_with_options(custom_mapping, token_manager, only_raw_quota_models, true)
-        .await
-}
-
-/// [`get_all_dynamic_models`] 的底层实现，支持控制 `!only_raw_quota_models` 时是否并入官方推荐目录。
-///
-/// - 模型展示接口 (`/v1/models`) 传入 `union_supported_catalog = true`，保证部分池也能展示完整官方推荐列表；
-/// - 入站门禁在已有真实池数据时传入 `union_supported_catalog = false`，避免把“当前活跃池未持有”的目录模型误判为可调度。
-pub(crate) async fn get_all_dynamic_models_with_options(
-    custom_mapping: &tokio::sync::RwLock<std::collections::HashMap<String, String>>,
-    token_manager: Option<&crate::proxy::token_manager::TokenManager>,
-    only_raw_quota_models: bool,
-    union_supported_catalog: bool,
-) -> Vec<String> {
-    use std::collections::HashSet;
-    let mut model_ids = HashSet::new();
-    let mut custom_keys = HashSet::new();
-
-    // 1. 获取所有账号从官方 fetchAvailableModels 接口汇聚而来的真实可用模型并集
-    // [2026-10-29] 严格取官方可用集合（不含内部保护桶名，也不含字典残留）
-    if let Some(tm) = token_manager {
-        for dynamic_model in tm.get_all_available_models() {
-            if is_model_compliant_with_baseline(&dynamic_model) {
-                model_ids.insert(dynamic_model);
-            }
-        }
-    }
-
-    // 如果未开启 only_raw_quota_models：
-    // - 按需并入官方推荐目录基准模型 (union_supported_catalog)；
-    // - 追加用户显式配置的自定义映射模型 (Custom)。
-    if !only_raw_quota_models {
-        if union_supported_catalog {
-            for m in get_supported_models() {
-                model_ids.insert(m);
-            }
-        }
-
-        {
-            let mapping = custom_mapping.read().await;
-            let expose_map = crate::modules::config::load_app_config()
-                .map(|c| c.proxy.custom_mapping_expose)
-                .unwrap_or_default();
-            for (key, target) in mapping.iter() {
-                let exposed = expose_map
-                    .get(key)
-                    .copied()
-                    .unwrap_or_else(|| !key.contains('*') && !target.starts_with("auto:"));
-                if exposed && !key.contains('*') && !target.starts_with("auto:") {
-                    custom_keys.insert(key.clone());
-                    model_ids.insert(key.clone());
-                }
-            }
-        }
-    }
-
-    // 4. 动态档位后缀剥离与裸模型派生（纯通用数据驱动）：
-    // 若账号实际支持的模型包含分档或思考后缀（如 -high / -medium / -low / -extra-low / -tiered / -thinking），
-    // 自动剥离后缀并衍生对应的无后缀裸模型名（如 gemini-4-argon, gemini-3.8-flash, claude-opus-5-5, claude-sonnet-5-5, claude-opus-4-6, gpt-oss-120b）。
-    let mut derived_bare_models = HashSet::new();
-    for id in &model_ids {
-        for suffix in &[
-            "-tiered",
-            "-xhigh",
-            "-high",
-            "-medium",
-            "-low",
-            "-extra-low",
-            "-thinking",
-        ] {
-            if let Some(base) = id.strip_suffix(suffix) {
-                if !base.is_empty() && is_model_compliant_with_baseline(base) {
-                    derived_bare_models.insert(base.to_string());
-                }
-            }
-        }
-    }
-    for bare in derived_bare_models {
-        model_ids.insert(bare);
-    }
-
-    // 4.5 生图尺寸变体归一（仅默认模式，且必须账号**真实配额 > 0**）：
-    // 部分账号只上报 `gemini-3.1-flash-image-4k` 这类尺寸变体；
-    // 只要该变体真实配额 > 0，就把基底生图模型也登记进列表，避免“有额度却看不到模型”。
-    // 零配额账号不会因此凭空出现（“默认列表不显示无配额模型”）。
-    if !only_raw_quota_models {
-        if let Some(tm) = token_manager {
-            for raw in tm.models_with_positive_quota() {
-                let base = strip_image_variant_suffix(&raw);
-                if base != raw.to_lowercase()
-                    && base.contains("image")
-                    && is_model_compliant_with_baseline(&base)
-                {
-                    model_ids.insert(base);
-                }
-            }
-        }
-    }
-
-    // 5. 应用官方基准线过滤，彻底剔除已淘汰的旧版模型与内部虚拟 ID，
-    //    并统一应用 #4358 模型策略过滤（hide_unlisted_official_models / blocked_models）。
-    let mut sorted_ids: Vec<_> = model_ids
-        .into_iter()
-        .filter(|id| {
-            (custom_keys.contains(id) || is_model_compliant_with_baseline(id))
-                && !is_model_blocked_by_policy(id)
-        })
-        .collect();
-    sorted_ids.sort();
-    sorted_ids
-}
-
-/// [Issue #4358] 官方客户端 UI 未展示、仅后台/占位用途的已知模型前缀/ID 集合。
-pub(crate) fn is_unlisted_official_model(model_id: &str) -> bool {
-    let lower = model_id.trim().to_ascii_lowercase();
-    let lower = lower.strip_prefix("models/").unwrap_or(&lower);
-    lower == "gemini-3.5-flash-lite" || lower.starts_with("model_placeholder_")
-}
-
-/// [Issue #4358] 纯函数策略判定，便于单测与多处复用。
-pub fn is_model_blocked_by_config(
-    model_id: &str,
-    hide_unlisted_official_models: bool,
-    blocked_models: &[String],
-) -> bool {
-    if hide_unlisted_official_models && is_unlisted_official_model(model_id) {
-        return true;
-    }
-    if blocked_models.is_empty() {
-        return false;
-    }
-    let normalized = model_id.trim().to_ascii_lowercase();
-    let normalized = normalized.strip_prefix("models/").unwrap_or(&normalized);
-    blocked_models.iter().any(|entry| {
-        let e = entry.trim().to_ascii_lowercase();
-        let e = e.strip_prefix("models/").unwrap_or(&e);
-        !e.is_empty() && e == normalized
-    })
-}
-
-/// [Issue #4358] 读取当前配置并判定模型是否被策略隐藏/禁止调用。
-pub fn is_model_blocked_by_policy(model_id: &str) -> bool {
-    let Some(cfg) = crate::modules::config::load_app_config().ok() else {
-        return false;
+/// 模型是否在用户的禁用名单里；禁用系列名会同时禁用它的全部思考档位。
+pub fn is_model_blocked(model_id: &str, blocked_models: &[String]) -> bool {
+    let normalize = |id: &str| {
+        let id = id.trim().to_ascii_lowercase();
+        id.strip_prefix("models/").map(str::to_string).unwrap_or(id)
     };
-    is_model_blocked_by_config(
-        model_id,
-        cfg.proxy.hide_unlisted_official_models,
-        &cfg.proxy.blocked_models,
-    )
+    let model = normalize(model_id);
+    let family = strip_tier_suffix(&model);
+    blocked_models
+        .iter()
+        .map(|entry| normalize(entry))
+        .any(|entry| !entry.is_empty() && (entry == model || entry == family))
 }
 
 /// 生图模型族变体归一化：剔除尺寸/分辨率/预览后缀，得到基底生图模型 ID。
@@ -554,172 +410,6 @@ pub fn clean_tier_from_display_name(dn: &str) -> String {
         res = res.replace(pat, "");
     }
     res
-}
-
-/// 动态获取所有可用模型的元数据字典
-///
-/// 聚合逻辑：
-/// 1. 获取所有账号的 Quota 动态元数据 (TokenManager::get_all_model_metadata)
-/// 2. 剥离分档后缀（-high/-medium/-low/-tiered/-thinking 等），自动让派生裸模型继承能力元数据
-/// 3. 从官方权威模型目录（OfficialModelCatalog）补充/合并权威元数据
-/// 4. 自定义映射（custom_mapping）继承其目标模型的元数据
-pub async fn get_all_dynamic_models_metadata(
-    custom_mapping: &tokio::sync::RwLock<std::collections::HashMap<String, String>>,
-    token_manager: Option<&crate::proxy::token_manager::TokenManager>,
-    only_raw_quota_models: bool,
-) -> std::collections::HashMap<String, crate::models::quota::ModelListingMeta> {
-    let mut meta_map = if let Some(tm) = token_manager {
-        tm.get_all_model_metadata()
-    } else {
-        std::collections::HashMap::new()
-    };
-
-    if !only_raw_quota_models {
-        for m in get_supported_models() {
-            if let Some(official) = crate::models::OfficialModelCatalog::get(&m) {
-                let official_meta = crate::models::quota::ModelListingMeta::from(&official);
-                meta_map.entry(m).or_default().merge_from(&official_meta);
-            }
-        }
-    }
-
-    // 动态档位后缀剥离与裸模型元数据派生继承
-    let mut derived_metas = std::collections::HashMap::new();
-    for (name, meta) in &meta_map {
-        for suffix in &[
-            "-tiered",
-            "-xhigh",
-            "-high",
-            "-medium",
-            "-low",
-            "-extra-low",
-            "-thinking",
-        ] {
-            if let Some(base) = name.strip_suffix(suffix) {
-                if !base.is_empty() && is_model_compliant_with_baseline(base) {
-                    let mut m = meta.clone();
-                    if let Some(ref dn) = m.display_name {
-                        m.display_name = Some(clean_tier_from_display_name(dn));
-                    }
-                    derived_metas.entry(base.to_string()).or_insert(m);
-                }
-            }
-        }
-    }
-    for (k, v) in derived_metas {
-        meta_map.entry(k).or_insert(v);
-    }
-
-    if !only_raw_quota_models {
-        // 对已存在的模型补充官方权威目录元数据
-        let existing_keys: Vec<String> = meta_map.keys().cloned().collect();
-        for m in existing_keys {
-            if let Some(official) = crate::models::OfficialModelCatalog::get(&m) {
-                let official_meta = crate::models::quota::ModelListingMeta::from(&official);
-                meta_map.entry(m).or_default().merge_from(&official_meta);
-            }
-        }
-
-        // 自定义映射模型继承目标模型的元数据（非暴露与内部暗路由规则不注入）
-        let mapping = custom_mapping.read().await;
-        let expose_map = crate::modules::config::load_app_config()
-            .map(|c| c.proxy.custom_mapping_expose)
-            .unwrap_or_default();
-        for (alias, target) in mapping.iter() {
-            let exposed = expose_map
-                .get(alias)
-                .copied()
-                .unwrap_or_else(|| !alias.contains('*') && !target.starts_with("auto:"));
-            if !exposed || alias.contains('*') || target.starts_with("auto:") {
-                continue;
-            }
-            let target_lower = target.to_lowercase();
-            if let Some(target_meta) = meta_map.get(&target_lower).cloned() {
-                meta_map.entry(alias.clone()).or_insert(target_meta);
-            } else if let Some(official) = crate::models::OfficialModelCatalog::get(target) {
-                let official_meta = crate::models::quota::ModelListingMeta::from(&official);
-                meta_map.entry(alias.clone()).or_insert(official_meta);
-            }
-        }
-    }
-
-    // 5. 应用官方模型结构体参数覆盖：
-    // [2026-10-29] 官方已把思考传输迁移到 thinkingLevel，不再下发 thinkingBudget 的模型
-    // 一律不伪造预算（避免向客户端暴露一个实际不会生效的数字）。
-    for (name, meta) in meta_map.iter_mut() {
-        if meta.supports_thinking.unwrap_or(true) {
-            let official_budget = crate::models::OfficialModelCatalog::get(name)
-                .and_then(|info| info.thinking_budget)
-                .map(|b| b as i32);
-
-            meta.thinking_budget = official_budget.or(meta.thinking_budget);
-        }
-    }
-
-    // 6. 最终校验：剔除已下线 / 不合格的字典残留（2.x、agent、internal、未经官方开通的条目）
-    // 用户显式配置且开启对外暴露的自定义映射键除外（自定义别名必须原样生效）。
-    {
-        let mapping = custom_mapping.read().await;
-        let expose_map = crate::modules::config::load_app_config()
-            .map(|c| c.proxy.custom_mapping_expose)
-            .unwrap_or_default();
-        meta_map.retain(|name, _| {
-            if let Some(target) = mapping.get(name) {
-                let exposed = expose_map
-                    .get(name)
-                    .copied()
-                    .unwrap_or_else(|| !name.contains('*') && !target.starts_with("auto:"));
-                exposed && !name.contains('*') && !target.starts_with("auto:")
-            } else {
-                is_model_compliant_with_baseline(name)
-            }
-        });
-    }
-
-    meta_map
-}
-
-/// 动态查找指定的模型。
-/// 支持处理 "models/" 前缀，优先精确匹配，兜底大小写不敏感匹配。
-pub async fn find_dynamic_model(
-    custom_mapping: &tokio::sync::RwLock<std::collections::HashMap<String, String>>,
-    token_manager: Option<&crate::proxy::token_manager::TokenManager>,
-    only_raw_quota_models: bool,
-    requested_model: &str,
-) -> Option<String> {
-    let clean_model = requested_model
-        .strip_prefix("models/")
-        .unwrap_or(requested_model)
-        .trim();
-
-    let all_models =
-        get_all_dynamic_models(custom_mapping, token_manager, only_raw_quota_models).await;
-
-    // 1. 精确匹配
-    if let Some(m) = all_models.iter().find(|&m| m == clean_model) {
-        return Some(m.clone());
-    }
-    // 2. 忽略大小写匹配
-    if let Some(m) = all_models
-        .iter()
-        .find(|&m| m.eq_ignore_ascii_case(clean_model))
-    {
-        return Some(m.clone());
-    }
-    // 3. 官方非推荐但允许单模型路由/查询的非内部合规模型（例如 gemini-3.1-flash-lite）
-    if !only_raw_quota_models {
-        for id in crate::models::OfficialModelCatalog::all_model_ids() {
-            if id.eq_ignore_ascii_case(clean_model) && is_model_compliant_with_baseline(&id) {
-                let allowed = crate::models::OfficialModelCatalog::get(&id)
-                    .map(|info| info.is_internal != Some(true) && !info.is_disabled())
-                    .unwrap_or(false);
-                if allowed {
-                    return Some(id);
-                }
-            }
-        }
-    }
-    None
 }
 
 /// Wildcard matching - supports multiple wildcards
@@ -886,179 +576,19 @@ pub const INTERNAL_BACKGROUND_TASK: &str = "internal-background-task";
 pub const AUTO_BACKGROUND_TARGET: &str = "auto:background";
 pub const LEGACY_AUTO_BACKGROUND_TARGET: &str = "auto:gemini-flash-low";
 
-fn manual_background_override(
-    custom_mapping: Option<&std::collections::HashMap<String, String>>,
-) -> Option<String> {
-    let trimmed = custom_mapping?.get(INTERNAL_BACKGROUND_TASK)?.trim();
-    (!trimmed.is_empty() && !trimmed.starts_with("auto:")).then(|| trimmed.to_string())
-}
-
-/// 解析号池自适应暗路由目标 (auto:*)，支持读取用户手动设置的后台模型覆盖。
-///
-/// 规则：
-/// 1. `auto:background`（`auto:gemini-flash-low` 为向后兼容旧名）：
-///    优先遵从用户手动配置的 `custom_mapping["internal-background-task"]`；
-///    未手动设置时按官方目录 `tieredModelIds`（`flashLite` -> `flash`）推导确定性候选链，
-///    并结合号池真实可用性以缓存优先原则锁定首个有正配额（其次有支持账号）的候选模型，避免在模型间横跳。
-/// 2. `auto:claude-opus`:
-///    若号池拥有正配额的 `claude-opus-5-5`（或其档位变体），返回 `claude-opus-5-5`；
-///    否则若号池拥有正配额的 `claude-opus-4-6` / `claude-opus-4-6-thinking`，返回 `claude-opus-4-6-thinking`；
-///    若全池 Opus 耗尽，自动降级至池内其他正配额 Claude 思考模型（如 `claude-sonnet-5-5` 或 `claude-sonnet-4-6`）以防 502；
-///    兜底返回 `claude-opus-5-5`。
-/// 3. `auto:claude-opus-4-7`:
-///    原生 4-7 让路直连；混合池保持 `claude-opus-4-6-thinking` 节省 5.5 额度；
-///    纯 5.5 池或未来 4.6 下架后自动升级至 `claude-opus-5-5`；
-///    兜底返回 `claude-opus-4-6-thinking`。
-pub fn resolve_adaptive_target(
-    target: &str,
-    requested_model: &str,
-    effort: Option<&str>,
-    custom_mapping: Option<&std::collections::HashMap<String, String>>,
-    token_manager: Option<&crate::proxy::token_manager::TokenManager>,
-) -> String {
-    resolve_adaptive_target_scoped(
-        target,
-        requested_model,
-        effort,
-        custom_mapping,
-        token_manager,
-        None,
-    )
-}
-
-pub fn resolve_adaptive_target_scoped(
-    target: &str,
-    requested_model: &str,
-    _effort: Option<&str>,
-    custom_mapping: Option<&std::collections::HashMap<String, String>>,
-    token_manager: Option<&crate::proxy::token_manager::TokenManager>,
-    allowed_accounts: Option<&std::collections::HashSet<String>>,
-) -> String {
-    if !target.starts_with("auto:") {
-        return target.to_string();
-    }
-
-    match target {
-        AUTO_BACKGROUND_TARGET | LEGACY_AUTO_BACKGROUND_TARGET => {
-            if let Some(manual) = manual_background_override(custom_mapping) {
-                crate::modules::logger::log_info(&format!(
-                    "[AdaptiveRoute] {} (requested: {}) 使用用户手动设置的后台模型: {}",
-                    target, requested_model, manual
-                ));
-                return manual;
-            }
-            let candidates = crate::models::OfficialModelCatalog::background_model_candidates();
-            if !candidates.is_empty() {
-                if let Some(tm) = token_manager {
-                    if !tm.get_all_collected_models().is_empty() {
-                        if let Some(bg) = candidates.iter().find(|c| {
-                            tm.has_available_model_scoped(c, allowed_accounts)
-                                && tm.accounts_with_positive_quota_scoped(c, allowed_accounts) > 0
-                        }) {
-                            crate::modules::logger::log_info(&format!(
-                                "[AdaptiveRoute] {} (requested: {}) 使用官方轻量分层模型: {}",
-                                target, requested_model, bg
-                            ));
-                            return bg.clone();
-                        }
-                        if let Some(bg) = candidates.iter().find(|c| {
-                            tm.has_available_model_scoped(c, allowed_accounts)
-                                && tm.has_any_capable_account_in_pool_scoped(c, allowed_accounts)
-                        }) {
-                            crate::modules::logger::log_info(&format!(
-                                "[AdaptiveRoute] {} (requested: {}) 命中号池支持的官方轻量模型: {}",
-                                target, requested_model, bg
-                            ));
-                            return bg.clone();
-                        }
-                    }
-                }
-                let primary = candidates[0].clone();
-                crate::modules::logger::log_info(&format!(
-                    "[AdaptiveRoute] {} (requested: {}) 使用官方轻量分层模型: {}",
-                    target, requested_model, primary
-                ));
-                return primary;
-            }
-            requested_model.to_string()
-        }
-        "auto:claude-opus" => {
-            if let Some(tm) = token_manager {
-                let positive_models = tm.models_with_positive_quota_scoped(allowed_accounts);
-                // 1. 优先 5.5
-                if positive_models
-                    .iter()
-                    .any(|m| m.contains("opus") && m.contains("5-5"))
-                {
-                    return "claude-opus-5-5".to_string();
-                }
-                // 2. 其次 4.6
-                if positive_models
-                    .iter()
-                    .any(|m| m.contains("opus") && m.contains("4-6"))
-                {
-                    return "claude-opus-4-6-thinking".to_string();
-                }
-                // 3. 全池 Opus 耗尽保底：寻找其他正配额 Claude 模型防 502
-                if let Some(other_claude) = positive_models
-                    .iter()
-                    .find(|m| m.contains("claude") || m.contains("sonnet"))
-                {
-                    crate::modules::logger::log_info(&format!(
-                        "[AdaptiveRoute] auto:claude-opus (requested: {}) Opus无额度，保底调度至: {}",
-                        requested_model, other_claude
-                    ));
-                    return other_claude.clone();
-                }
-            }
-            "claude-opus-5-5".to_string()
-        }
-        "auto:claude-opus-4-7" => {
-            if let Some(tm) = token_manager {
-                let positive_models = tm.models_with_positive_quota_scoped(allowed_accounts);
-                // 1. 原生 4-7 支持时直连
-                if positive_models
-                    .iter()
-                    .any(|m| m.contains("opus") && m.contains("4-7"))
-                {
-                    return "claude-opus-4-7".to_string();
-                }
-                // 2. 优先 4-6 节省 5.5 配额
-                if positive_models
-                    .iter()
-                    .any(|m| m.contains("opus") && m.contains("4-6"))
-                {
-                    return "claude-opus-4-6-thinking".to_string();
-                }
-                // 3. 纯 5.5 池或 4.6 下架时升级至 5.5
-                if positive_models
-                    .iter()
-                    .any(|m| m.contains("opus") && m.contains("5-5"))
-                {
-                    return "claude-opus-5-5".to_string();
-                }
-            }
-            "claude-opus-4-6-thinking".to_string()
-        }
-        _ => target.strip_prefix("auto:").unwrap_or(target).to_string(),
-    }
-}
-
-/// 解析完整的模型路由（支持官方淘汰重定向、用户自定义映射、通配符映射、自适应暗路由、物理 ID 透传以及依据客户端思考档位进行通用裸模型解析）
+/// 解析完整的模型路由（支持官方淘汰重定向、用户自定义映射、通配符映射、物理 ID 透传以及依据客户端思考档位进行通用裸模型解析）
 ///
 /// # 参数
 /// * `original_model` - 原始模型名称
 /// * `custom_mapping` - 用户自定义映射表
 /// * `client_effort` - 客户端指定的思考强度/档位（如 Some("low"), Some("high") 等）
-/// * `token_manager` - 可选号池管理器指针，用于驱动 `auto:*` 自适应号池探测
 ///
 /// # 返回
 /// 映射后的目标模型名称
-pub fn resolve_model_route_with_effort_and_pool(
+pub fn resolve_model_route_with_effort(
     original_model: &str,
     custom_mapping: &std::collections::HashMap<String, String>,
     client_effort: Option<&str>,
-    token_manager: Option<&crate::proxy::token_manager::TokenManager>,
 ) -> String {
     let override_suffixed = crate::proxy::config::get_thinking_budget_config()
         .mode_mapping
@@ -1066,15 +596,9 @@ pub fn resolve_model_route_with_effort_and_pool(
 
     // 0 & 1 & 2. 优先匹配淘汰重定向与自定义映射（精确、大小写、规范化、通配符）
     if let Some(custom) = resolve_custom_model_route(original_model, custom_mapping) {
-        // 自适应暗路由解析 (auto:*)
+        // `auto:*` 要对照 agy 的实时模型列表才能解析，由入站闸门负责；这里保留原名
         let target = if custom.starts_with("auto:") {
-            resolve_adaptive_target(
-                &custom,
-                original_model,
-                client_effort,
-                Some(custom_mapping),
-                token_manager,
-            )
+            original_model.to_string()
         } else {
             custom
         };
@@ -1107,12 +631,7 @@ pub fn resolve_model_route_with_effort_and_pool(
     // 2.5 客户端联网修饰后缀 (-online)：剥离后交由内部路由器解析基准模型（物理档位与号池配额），
     // 确保出站模型与号池选择一致，同时保留原始模型名在 request_config 中激活 Google Search。
     if let Some(base) = original_model.strip_suffix("-online") {
-        return resolve_model_route_with_effort_and_pool(
-            base,
-            custom_mapping,
-            client_effort,
-            token_manager,
-        );
+        return resolve_model_route_with_effort(base, custom_mapping, client_effort);
     }
 
     // 3. 系统默认映射
@@ -1169,54 +688,6 @@ pub fn resolve_model_route_with_effort_and_pool(
         return target_model;
     }
     target_model
-}
-
-pub fn resolve_model_route_with_effort(
-    original_model: &str,
-    custom_mapping: &std::collections::HashMap<String, String>,
-    client_effort: Option<&str>,
-) -> String {
-    resolve_model_route_with_effort_and_pool(original_model, custom_mapping, client_effort, None)
-}
-
-/// 协议层复用 `ModelGate` 解析结果时的最终路由收口：
-/// - 若经过自定义映射/后台暗路由（`from_custom_route == true`），保持「未显式指定思考等级时不改写用户目标裸模型」契约；
-/// - 若未命中自定义映射（`from_custom_route == false`），按标准裸模型与思考档位规则路由。
-pub fn finalize_gated_model_route(
-    gated_model: &str,
-    from_custom_route: bool,
-    client_effort: Option<&str>,
-) -> String {
-    if crate::proxy::acp::is_enabled() {
-        return crate::proxy::acp::route_model(gated_model, client_effort);
-    }
-    let override_suffixed = crate::proxy::config::get_thinking_budget_config()
-        .mode_mapping
-        .override_suffixed_models;
-    if from_custom_route {
-        let has_explicit_effort = client_effort
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "default")
-            .is_some();
-        if has_explicit_effort {
-            if let Some(routed) =
-                crate::proxy::model_specs::resolve_bare_tiered_model_route_with_override(
-                    gated_model,
-                    client_effort,
-                    override_suffixed,
-                )
-            {
-                return map_claude_model_to_gemini(&routed);
-            }
-        }
-        return map_claude_model_to_gemini(gated_model);
-    }
-
-    resolve_model_route_with_effort(
-        gated_model,
-        &std::collections::HashMap::new(),
-        client_effort,
-    )
 }
 
 /// Normalize any physical model name to one of the 3 standard protection IDs.
@@ -1500,6 +971,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_normalize_to_standard_id_claude_models() {
+        // Claude Sonnet 系列
+        assert_eq!(
+            normalize_to_standard_id("claude"),
+            Some("claude".to_string())
+        );
+        assert_eq!(
+            normalize_to_standard_id("claude-thinking"),
+            Some("claude".to_string())
+        );
+
+        // Claude Opus 系列 - 这是关键的测试！
+        assert_eq!(
+            normalize_to_standard_id("claude-opus-4-5-thinking"),
+            Some("claude".to_string()),
+            "claude-opus-4-5-thinking 应该归一化为 claude"
+        );
+
+        // Gemini 系列
+        assert_eq!(
+            normalize_to_standard_id("gemini-3-flash"),
+            Some("gemini-3-flash".to_string())
+        );
+        assert_eq!(
+            normalize_to_standard_id("gemini-3-pro-high"),
+            Some("gemini-3-pro-high".to_string())
+        );
+        assert_eq!(
+            normalize_to_standard_id("gemini-3-pro-low"),
+            Some("gemini-3-pro-high".to_string())
+        );
+
+        // 不支持的模型应返回 None
+        assert_eq!(normalize_to_standard_id("gpt-4"), None);
+        assert_eq!(normalize_to_standard_id("unknown-model"), None);
+    }
+
+    #[test]
+    fn test_issue_3506_claude_v5_and_legacy_normalize_to_claude() {
+        // 验证 Claude 5.x 以及全部子系列均归一化为统一的 claude 保护组
+        assert_eq!(
+            normalize_to_standard_id("claude-opus-5-5-medium"),
+            Some("claude".to_string())
+        );
+        assert_eq!(
+            normalize_to_standard_id("claude-sonnet-5-5-high"),
+            Some("claude".to_string())
+        );
+        assert_eq!(
+            normalize_to_standard_id("claude-haiku-4-5"),
+            Some("claude".to_string())
+        );
+        assert_eq!(
+            normalize_to_standard_id("claude-fable-5"),
+            Some("claude".to_string())
+        );
+    }
+
+    #[test]
     fn helium_live_ids_pass_public_model_baseline_issue_4343() {
         for tier in [
             "low",
@@ -1552,82 +1082,6 @@ mod tests {
             "internal-background-task"
         );
         assert_eq!(map_claude_model_to_gemini("unknown-model"), "unknown-model");
-    }
-
-    #[tokio::test]
-    async fn test_get_all_dynamic_models_only_raw_quota_models() {
-        let custom_mapping = tokio::sync::RwLock::new(
-            [(
-                "my-custom-model".to_string(),
-                "gemini-3.1-pro-high".to_string(),
-            )]
-            .into_iter()
-            .collect(),
-        );
-
-        // When only_raw_quota_models is TRUE, custom_mapping should be filtered out
-        let models_raw = get_all_dynamic_models(&custom_mapping, None, true).await;
-        assert!(!models_raw.contains(&"my-custom-model".to_string()));
-
-        // When only_raw_quota_models is FALSE, custom_mapping should be included
-        let models_all = get_all_dynamic_models(&custom_mapping, None, false).await;
-        assert!(models_all.contains(&"my-custom-model".to_string()));
-        // 动态官方推荐模型与自派生无后缀模型必须包含（与官方在线推荐基线一致）
-        assert!(models_all.contains(&"claude-opus-5-5".to_string()));
-        assert!(models_all.contains(&"claude-opus-5-5-high".to_string()));
-        assert!(models_all.contains(&"claude-sonnet-5-5".to_string()));
-        assert!(models_all.contains(&"claude-sonnet-5-5-high".to_string()));
-        assert!(models_all.contains(&"gemini-4-hydrogen".to_string()));
-        assert!(models_all.contains(&"gemini-4-hydrogen-high".to_string()));
-        assert!(models_all.contains(&"gemini-4-argon".to_string()));
-        assert!(models_all.contains(&"gemini-4-argon-high".to_string()));
-        assert!(models_all.contains(&"gemini-3.8-flash".to_string()));
-        assert!(models_all.contains(&"gemini-3.8-flash-high".to_string()));
-        assert!(models_all.contains(&"gemini-3.5-flash-lite".to_string()));
-        assert!(models_all.contains(&"gemini-3.1-flash-image".to_string()));
-        assert!(models_all.contains(&"gpt-oss-120b".to_string()));
-        assert!(models_all.contains(&"gpt-oss-120b-medium".to_string()));
-        // 非法硬编码或已淘汰/未上榜推荐模型绝不泄露暴露
-        assert!(!models_all.contains(&"claude-sonnet-4-6-thinking".to_string()));
-        assert!(!models_all.contains(&"gemini-2.5-flash".to_string()));
-        assert!(!models_all.contains(&"gemini-3.6-flash-medium".to_string()));
-        assert!(!models_all.contains(&"gemini-3.7-flash-high".to_string()));
-        assert!(!models_all.contains(&"gemini-pro-agent".to_string()));
-    }
-
-    #[tokio::test]
-    async fn test_find_dynamic_model() {
-        let custom_mapping = tokio::sync::RwLock::new(
-            [(
-                "custom-gpt4".to_string(),
-                "gemini-3.8-flash-high".to_string(),
-            )]
-            .into_iter()
-            .collect(),
-        );
-
-        // 1. 内置模型匹配
-        let found = find_dynamic_model(&custom_mapping, None, false, "gemini-3.5-flash-lite").await;
-        assert_eq!(found, Some("gemini-3.5-flash-lite".to_string()));
-
-        // 2. 带 models/ 前缀匹配
-        let found_prefix =
-            find_dynamic_model(&custom_mapping, None, false, "models/gemini-3.5-flash-lite").await;
-        assert_eq!(found_prefix, Some("gemini-3.5-flash-lite".to_string()));
-
-        // 3. 自定义模型匹配
-        let found_custom = find_dynamic_model(&custom_mapping, None, false, "custom-gpt4").await;
-        assert_eq!(found_custom, Some("custom-gpt4".to_string()));
-
-        // 4. 大小写宽容匹配
-        let found_case =
-            find_dynamic_model(&custom_mapping, None, false, "GEMINI-3.5-FLASH-LITE").await;
-        assert_eq!(found_case, Some("gemini-3.5-flash-lite".to_string()));
-
-        // 5. 不存在的模型
-        let not_found =
-            find_dynamic_model(&custom_mapping, None, false, "non-existent-model").await;
-        assert_eq!(not_found, None);
     }
 
     #[test]
@@ -2078,118 +1532,6 @@ mod tests {
             resolve_model_route_with_effort("gemini-3.1-pro-high", &empty, Some("low")),
             "gemini-3.1-pro-high"
         );
-
-        // 5. Claude Code 2.1.312 自适应暗路由模型档位路由 (基于 default_custom_mapping)
-        // 未显式传 effort 时 100% 保持目标模型，不被二次改写；显式传 effort 时按指定档位路由
-        let default_custom = crate::proxy::config::default_custom_mapping();
-        assert_eq!(
-            resolve_model_route_with_effort("claude-fable-5", &default_custom, None),
-            "claude-opus-5-5"
-        );
-        assert_eq!(
-            resolve_model_route_with_effort("claude-fable-5", &default_custom, Some("high")),
-            "claude-opus-5-5-high"
-        );
-        assert_eq!(
-            resolve_model_route_with_effort("claude-fable-5-1", &default_custom, None),
-            "claude-opus-5-5"
-        );
-        assert_eq!(
-            resolve_model_route_with_effort("claude-haiku-4-5", &default_custom, None),
-            "gemini-3.5-flash-lite"
-        );
-        assert_eq!(
-            resolve_model_route_with_effort("claude-haiku-4-5-20251001", &default_custom, None),
-            "gemini-3.5-flash-lite"
-        );
-        assert_eq!(
-            resolve_model_route_with_effort("claude-haiku-5-5", &default_custom, None),
-            "gemini-3.5-flash-lite"
-        );
-        assert_eq!(
-            resolve_model_route_with_effort("claude-opus-4-7", &default_custom, None),
-            "claude-opus-4-6-thinking"
-        );
-    }
-
-    #[test]
-    fn test_resolve_adaptive_target() {
-        assert_eq!(
-            resolve_adaptive_target(
-                "auto:background",
-                "internal-background-task",
-                None,
-                None,
-                None
-            ),
-            "gemini-3.5-flash-lite"
-        );
-        assert_eq!(
-            resolve_adaptive_target(
-                "auto:gemini-flash-low",
-                "claude-haiku-4-5",
-                None,
-                None,
-                None
-            ),
-            "gemini-3.5-flash-lite"
-        );
-        // Manual background model override takes precedence over tiered-derived model
-        let manual = HashMap::from([
-            (
-                "internal-background-task".to_string(),
-                "gemini-4-hydrogen-low".to_string(),
-            ),
-            (
-                "gemini-3.1-flash-lite-preview".to_string(),
-                "auto:background".to_string(),
-            ),
-            (
-                "claude-haiku-*".to_string(),
-                "auto:gemini-flash-low".to_string(),
-            ),
-        ]);
-        for req in [
-            "internal-background-task",
-            "gemini-3.1-flash-lite-preview",
-            "claude-haiku-4-5",
-        ] {
-            assert_eq!(
-                resolve_model_route_with_effort(req, &manual, None),
-                "gemini-4-hydrogen-low"
-            );
-        }
-        assert_eq!(
-            resolve_adaptive_target("auto:claude-opus", "claude-fable-5", None, None, None),
-            "claude-opus-5-5"
-        );
-        assert_eq!(
-            resolve_adaptive_target("auto:claude-opus-4-7", "claude-opus-4-7", None, None, None),
-            "claude-opus-4-6-thinking"
-        );
-    }
-
-    #[test]
-    fn test_finalize_gated_model_route_preserves_bare_custom_target() {
-        // Custom mapping pointing to a bare model must NOT be overwritten to a default tier when effort is unset
-        assert_eq!(
-            finalize_gated_model_route("gemini-4-hydrogen", true, None),
-            "gemini-4-hydrogen"
-        );
-        assert_eq!(
-            finalize_gated_model_route("gemini-4-hydrogen", true, Some("default")),
-            "gemini-4-hydrogen"
-        );
-        // Explicit effort on a custom bare model still selects the requested tier
-        assert_eq!(
-            finalize_gated_model_route("gemini-4-hydrogen", true, Some("low")),
-            "gemini-4-hydrogen-low"
-        );
-        // Unmapped bare model routes to default tier normally
-        assert_ne!(
-            finalize_gated_model_route("gemini-4-hydrogen", false, None),
-            "gemini-4-hydrogen"
-        );
     }
 
     #[test]
@@ -2387,16 +1729,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_get_all_dynamic_models_metadata_derives_bare_models() {
-        let custom = tokio::sync::RwLock::new(std::collections::HashMap::new());
-        let meta_map = get_all_dynamic_models_metadata(&custom, None, false).await;
-        // 验证能从内置官方目录成功提取模型元数据
-        if let Some(flash_meta) = meta_map.get("gemini-2.5-flash") {
-            assert!(flash_meta.display_name.is_some() || flash_meta.supports_images.is_some());
-        }
-    }
-
     #[test]
     fn test_get_supported_models_excludes_retired_and_exposes_active_recommended() {
         let supported = get_supported_models();
@@ -2436,64 +1768,6 @@ mod tests {
                 "get_supported_models must exclude retired/internal/non-recommended model {retired}"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn test_get_all_dynamic_models_unions_recommended_when_pool_partial() {
-        let temp_dir =
-            std::env::temp_dir().join(format!("abv_mapping_union_test_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&temp_dir).unwrap();
-        let tm = crate::proxy::token_manager::TokenManager::new(temp_dir.clone());
-        let mut available = std::collections::HashSet::new();
-        available.insert("gemini-3.8-flash-high".to_string());
-        tm.insert_token_for_test(crate::proxy::token_manager::ProxyToken {
-            account_id: "acc-partial".to_string(),
-            priority: 0,
-            model_priorities: std::collections::HashMap::new(),
-            access_token: "ya29.test".to_string(),
-            refresh_token: "1//test".to_string(),
-            expires_in: 3600,
-            timestamp: chrono::Utc::now().timestamp() + 3600,
-            email: "partial@example.com".to_string(),
-            account_path: temp_dir.join("acc-partial.json"),
-            project_id: None,
-            subscription_tier: None,
-            remaining_quota: Some(100),
-            protected_models: std::collections::HashSet::new(),
-            forbidden_models: std::collections::HashSet::new(),
-            reset_time: None,
-            weekly_reset_time: None,
-            validation_blocked: false,
-            validation_blocked_until: 0,
-            validation_url: None,
-            model_quotas: std::collections::HashMap::new(),
-            model_limits: std::collections::HashMap::new(),
-            available_models: available,
-            model_metadata: std::collections::HashMap::new(),
-            model_reset_times: std::collections::HashMap::new(),
-            model_weekly_reset_times: std::collections::HashMap::new(),
-            model_quota_windows: std::collections::HashMap::new(),
-            is_gcp_tos: false,
-            raw_tier: None,
-            model_access: None,
-        });
-
-        let custom = tokio::sync::RwLock::new(std::collections::HashMap::new());
-        let default_list = get_all_dynamic_models(&custom, Some(&tm), false).await;
-        assert!(
-            default_list.contains(&"gemini-4-hydrogen-high".to_string()),
-            "partial account pool must still expose official recommended gemini-4-hydrogen-high when only_raw_quota_models=false"
-        );
-        assert!(
-            !default_list.contains(&"gemini-3.6-flash-medium".to_string()),
-            "retired gemini-3.6-flash-medium must never be exposed"
-        );
-
-        let raw_only = get_all_dynamic_models(&custom, Some(&tm), true).await;
-        assert!(raw_only.contains(&"gemini-3.8-flash-high".to_string()));
-        assert!(!raw_only.contains(&"gemini-4-hydrogen-high".to_string()));
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
@@ -2537,10 +1811,6 @@ mod tests {
         assert_eq!(
             resolve_model_route_with_effort("gpt-oss-120b-medium", &empty, Some("high")),
             "gpt-oss-120b-medium"
-        );
-        assert_eq!(
-            finalize_gated_model_route("gemini-4-hydrogen-high", true, Some("low")),
-            "gemini-4-hydrogen-low"
         );
     }
 }

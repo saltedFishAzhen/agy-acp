@@ -366,8 +366,7 @@ pub struct UserTokenIdentity {
     #[allow(dead_code)] // 保留原始 token 便于审计/调试
     pub token: String,
     pub username: String,
-    pub allowed_account_ids: Option<std::collections::HashSet<String>>,
-    pub model_access: Option<crate::models::account::ModelAccessRule>,
+    pub model_access: Option<crate::models::model_access::ModelAccessRule>,
 }
 
 impl UserTokenIdentity {
@@ -376,15 +375,8 @@ impl UserTokenIdentity {
             token_id: user_token.id,
             token: user_token.token,
             username: user_token.username,
-            allowed_account_ids: user_token
-                .allowed_account_ids
-                .map(|ids| ids.into_iter().collect()),
             model_access: user_token.model_access,
         }
-    }
-
-    pub fn allowed_accounts(&self) -> Option<&std::collections::HashSet<String>> {
-        self.allowed_account_ids.as_ref()
     }
 
     pub fn allows_listed_model(&self, model_id: &str) -> bool {
@@ -716,7 +708,7 @@ mod tests {
         use axum::routing::get;
         use tower::ServiceExt;
 
-        let _env_guard = crate::modules::account::SHARED_TEST_ENV_LOCK
+        let _env_guard = crate::modules::data_dir::SHARED_TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let _ = crate::modules::user_token_db::init_db();

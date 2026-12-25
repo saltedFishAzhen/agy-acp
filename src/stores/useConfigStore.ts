@@ -48,8 +48,6 @@ interface ConfigState {
     mutateConfig: (action: (current: AppConfig) => Promise<unknown>) => Promise<void>;
     updateTheme: (theme: string) => Promise<void>;
     updateLanguage: (language: string) => Promise<void>;
-    toggleShowAllQuotas: () => void;
-    showAllQuotas: boolean;
     toggleMenuItem: (path: string) => Promise<void>;
     isMenuItemHidden: (path: string) => boolean;
 }
@@ -58,7 +56,6 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
     config: null,
     loading: false,
     error: null,
-    showAllQuotas: localStorage.getItem('antigravity_show_all_quotas') === 'true',
 
     loadConfig: async () => {
         set({ loading: true, error: null });
@@ -152,13 +149,6 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
             const { emit } = await import('@tauri-apps/api/event');
             await emit('app://language-changed', { language: normalized }).catch(() => {});
         }
-    },
-
-    toggleShowAllQuotas: () => {
-        const current = get().showAllQuotas;
-        const next = !current;
-        localStorage.setItem('antigravity_show_all_quotas', String(next));
-        set({ showAllQuotas: next });
     },
 
     toggleMenuItem: async (path: string) => {

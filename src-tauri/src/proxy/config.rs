@@ -1,11 +1,29 @@
 use serde::{Deserialize, Serialize};
 // use std::path::PathBuf;
-use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 
 // ============================================================================
 // 辅助工具函数
 // ============================================================================
+
+/// 供日志使用的代理地址：去掉其中的用户名和密码。
+pub fn redact_proxy_url(raw_url: &str) -> String {
+    let normalized = normalize_proxy_url(raw_url);
+    if let Ok(mut parsed) = url::Url::parse(&normalized) {
+        let _ = parsed.set_password(None);
+        let _ = parsed.set_username("");
+        return parsed.to_string();
+    }
+    // 无法解析的地址也可能带有凭据，按 authority 中最后一个 @ 截断。
+    let Some((scheme, rest)) = normalized.split_once("://") else {
+        return normalized;
+    };
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    match authority.rfind('@') {
+        Some(at) => format!("{scheme}://***REDACTED***@{}", &rest[at + 1..]),
+        None => normalized,
+    }
+}
 
 /// 标准化代理 URL，如果缺失协议则默认补全 http://
 pub fn normalize_proxy_url(url: &str) -> String {
@@ -321,66 +339,6 @@ pub fn update_stream_timeout_config(config: StreamTimeoutConfig) {
     }
 }
 
-// ============================================================================
-// 全局上游发送阶段分级超时配置存储 (Fixes #3763)
-// ============================================================================
-static GLOBAL_UPLOAD_TIMEOUT_CONFIG: OnceLock<RwLock<UploadTimeoutConfig>> = OnceLock::new();
-
-/// 获取当前上传阶段超时配置（支持环境变量覆盖，保证 Headless/CLI 一致性）
-pub fn get_upload_timeout_config() -> UploadTimeoutConfig {
-    let base = GLOBAL_UPLOAD_TIMEOUT_CONFIG
-        .get()
-        .and_then(|lock| lock.read().ok())
-        .map(|cfg| cfg.clone())
-        .unwrap_or_default();
-
-    // 允许通过环境变量覆盖，符合 AGENTS.md Headless & CLI Parity 纪律
-    let connect_secs = env_u64("ANTIGRAVITY_TIMEOUT_CONNECT_SECS", base.connect_secs);
-    let min_upload_mbps = std::env::var("ANTIGRAVITY_TIMEOUT_UPLOAD_MIN_MBPS")
-        .ok()
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .unwrap_or(base.min_upload_mbps);
-    let extra_wait_ratio = std::env::var("ANTIGRAVITY_TIMEOUT_UPLOAD_EXTRA_WAIT_RATIO")
-        .ok()
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .unwrap_or(base.extra_wait_ratio);
-    let stall_secs = env_u64("ANTIGRAVITY_TIMEOUT_UPLOAD_STALL_SECS", base.stall_secs);
-    let header_wait_secs = env_u64(
-        "ANTIGRAVITY_TIMEOUT_HEADER_WAIT_SECS",
-        base.header_wait_secs,
-    );
-    let large_body_threshold_mb = env_u64(
-        "ANTIGRAVITY_TIMEOUT_LARGE_BODY_MB",
-        base.large_body_threshold_mb,
-    );
-    let large_body_endpoint_attempts = env_u64(
-        "ANTIGRAVITY_TIMEOUT_LARGE_BODY_ENDPOINT_ATTEMPTS",
-        base.large_body_endpoint_attempts as u64,
-    ) as usize;
-    let http2_keepalive_enabled = parse_env_bool("ABV_HTTP2_KEEPALIVE")
-        .or_else(|| parse_env_bool("ANTIGRAVITY_HTTP2_KEEPALIVE"))
-        .unwrap_or(base.http2_keepalive_enabled);
-
-    UploadTimeoutConfig {
-        connect_secs,
-        min_upload_mbps,
-        extra_wait_ratio,
-        stall_secs,
-        header_wait_secs,
-        large_body_threshold_mb,
-        large_body_endpoint_attempts,
-        http2_keepalive_enabled,
-    }
-    .normalized()
-}
-
-fn env_u64(key: &str, fallback: u64) -> u64 {
-    std::env::var(key)
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(fallback)
-}
-
 fn parse_env_bool(key: &str) -> Option<bool> {
     let raw = std::env::var(key).ok()?;
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -390,57 +348,12 @@ fn parse_env_bool(key: &str) -> Option<bool> {
     }
 }
 
-/// 读取生效的代理池严格模式（支持 `ABV_PROXY_POOL_STRICT_MODE` / `ANTIGRAVITY_PROXY_POOL_STRICT_MODE` 覆写）
-pub fn effective_proxy_pool_strict_mode(pool_cfg: &ProxyPoolConfig) -> bool {
-    parse_env_bool("ABV_PROXY_POOL_STRICT_MODE")
-        .or_else(|| parse_env_bool("ANTIGRAVITY_PROXY_POOL_STRICT_MODE"))
-        .unwrap_or(pool_cfg.strict_mode)
-}
-
-/// 更新全局上传阶段超时配置
-pub fn update_upload_timeout_config(config: UploadTimeoutConfig) {
-    let config = config.normalized();
-    if let Some(lock) = GLOBAL_UPLOAD_TIMEOUT_CONFIG.get() {
-        if let Ok(mut cfg) = lock.write() {
-            if *cfg != config {
-                *cfg = config.clone();
-                tracing::info!(
-                    "[Upstream-Timeouts] Global config updated: connect={}s, min_mbps={:.2}, extra_ratio={:.2}, stall={}s, header_wait={}s, large_body={}MB/{}, http2_keepalive={}",
-                    config.connect_secs,
-                    config.min_upload_mbps,
-                    config.extra_wait_ratio,
-                    config.stall_secs,
-                    config.header_wait_secs,
-                    config.large_body_threshold_mb,
-                    config.large_body_endpoint_attempts,
-                    config.http2_keepalive_enabled
-                );
-            }
-        }
-    } else {
-        let _ = GLOBAL_UPLOAD_TIMEOUT_CONFIG.set(RwLock::new(config.clone()));
-        tracing::info!(
-            "[Upstream-Timeouts] Global config initialized: connect={}s, min_mbps={:.2}, extra_ratio={:.2}, stall={}s, header_wait={}s, large_body={}MB/{}, http2_keepalive={}",
-            config.connect_secs,
-            config.min_upload_mbps,
-            config.extra_wait_ratio,
-            config.stall_secs,
-            config.header_wait_secs,
-            config.large_body_threshold_mb,
-            config.large_body_endpoint_attempts,
-            config.http2_keepalive_enabled
-        );
-    }
-}
-
 static GLOBAL_PAYLOAD_STORAGE_MODE: OnceLock<RwLock<String>> = OnceLock::new();
 static GLOBAL_LOG_RETENTION_DAYS: OnceLock<RwLock<u32>> = OnceLock::new();
 static GLOBAL_THINKING_STORE_ENABLED: OnceLock<RwLock<bool>> = OnceLock::new();
 static GLOBAL_THINKING_RETENTION_DAYS: OnceLock<RwLock<u32>> = OnceLock::new();
 static GLOBAL_THINKING_MAX_MEMORY_TURNS: OnceLock<RwLock<u32>> = OnceLock::new();
 static GLOBAL_ENABLE_GLOBAL_COMPACTION_STRIP: OnceLock<RwLock<bool>> = OnceLock::new();
-static GLOBAL_REQUEST_TYPE_MODE: OnceLock<RwLock<String>> = OnceLock::new();
-static GLOBAL_AUTO_BAN_PROBE_ON_QUOTA: OnceLock<RwLock<bool>> = OnceLock::new();
 
 fn write_or_init<T: Clone>(slot: &OnceLock<RwLock<T>>, value: T) {
     if let Some(lock) = slot.get() {
@@ -487,36 +400,6 @@ pub fn is_global_compaction_strip_enabled() -> bool {
 
 pub fn set_global_compaction_strip_enabled(enabled: bool) {
     write_or_init(&GLOBAL_ENABLE_GLOBAL_COMPACTION_STRIP, enabled);
-}
-
-/// 非联网请求的默认 requestType 模式：`agent`（现状默认）| `standard` | `none`
-pub fn get_request_type_mode() -> String {
-    GLOBAL_REQUEST_TYPE_MODE
-        .get()
-        .and_then(|lock| lock.read().ok())
-        .map(|v| v.clone())
-        .unwrap_or_else(|| "agent".to_string())
-}
-
-pub fn set_request_type_mode(mode: &str) {
-    let normalized = match mode {
-        "standard" | "none" => mode.to_string(),
-        _ => "agent".to_string(),
-    };
-    write_or_init(&GLOBAL_REQUEST_TYPE_MODE, normalized);
-}
-
-/// 刷新额度时是否对正常账号自动发起封禁探针（默认 true，6 小时冷却）
-pub fn get_auto_ban_probe_on_quota() -> bool {
-    GLOBAL_AUTO_BAN_PROBE_ON_QUOTA
-        .get()
-        .and_then(|lock| lock.read().ok())
-        .map(|v| *v)
-        .unwrap_or(true)
-}
-
-pub fn set_auto_ban_probe_on_quota(enabled: bool) {
-    write_or_init(&GLOBAL_AUTO_BAN_PROBE_ON_QUOTA, enabled);
 }
 
 pub fn get_thinking_retention_days() -> u32 {
@@ -874,17 +757,6 @@ pub struct ExperimentalConfig {
     /// 全局压缩剥离签名 (Global Compaction Signature Stripping) (试验性选项，默认 false)
     #[serde(default = "default_false")]
     pub enable_global_compaction_strip: bool,
-
-    /// 非联网请求的默认 requestType: `agent`（默认，保持现状）| `standard` | `none`
-    /// 自 Antigravity CLI 1.5.17 起 custom-agent 请求按 4× 配额计费，
-    /// 用户可切换为 `standard` 或 `none` 以按 1× 计费
-    #[serde(default = "default_request_type_mode")]
-    pub request_type_mode: String,
-
-    /// 刷新额度时是否对正常账号自动发起封禁探针（默认 true，每 6 小时最多一次）。
-    /// 关闭后仅在手动探测或已封禁/403 锁定账号复检时触发探针。
-    #[serde(default = "default_true")]
-    pub auto_ban_probe_on_quota: bool,
 }
 
 impl Default for ExperimentalConfig {
@@ -903,14 +775,8 @@ impl Default for ExperimentalConfig {
             cowork_compact_threshold: default_cowork_compact_threshold(),
             enable_cowork_manual_compact: false,
             enable_global_compaction_strip: false,
-            request_type_mode: default_request_type_mode(),
-            auto_ban_probe_on_quota: true,
         }
     }
-}
-
-fn default_request_type_mode() -> String {
-    "agent".to_string()
 }
 
 fn default_cowork_compact_threshold() -> u32 {
@@ -1324,125 +1190,6 @@ impl Default for MultimodalConfig {
     }
 }
 
-/// 上游超时配置（连接期 / 上传阶段 / 首响应头 / 大文件重试）
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct UploadTimeoutConfig {
-    /// 连接期看门狗（每个端点独立建连时限，秒，默认 10s）；超时即切换下一端点。
-    /// 该值在 HTTP 客户端构建时生效，修改后需重启代理服务
-    #[serde(default = "default_connect_secs")]
-    pub connect_secs: u64,
-
-    /// 上传带宽下限（Mbps，默认 0.8，推荐 0.5-5 Mbps）
-    ///
-    /// 语义是「声明的最慢上行」：预算 = 请求体大小 ÷ 该值 × (1 + 额外等待系数)，
-    /// 因此**调大该值会缩短上传预算**；实测比声明值更慢时只会放宽、不会收紧。
-    #[serde(default = "default_min_upload_mbps")]
-    pub min_upload_mbps: f64,
-
-    /// 额外等待系数（默认 0.4；最大等待时间 = 大小 ÷ 带宽 × (1 + 系数)）
-    #[serde(default = "default_extra_wait_ratio")]
-    pub extra_wait_ratio: f64,
-
-    /// 停滞超时（秒，默认 45s）。完全没有字节进展超过该时长中断；若最大等待时间更短则取较短者
-    #[serde(default = "default_upload_stall_secs")]
-    pub stall_secs: u64,
-
-    /// 已废弃：仅为配置 round-trip 保留，不再参与首字预算。
-    ///
-    /// 「首响应头」与「首字」已合并为统一首字延迟（TTFB≡TTFT），唯一来源是
-    /// [`StreamTimeoutConfig::initial_ttft_secs`] + 按 token 规模的自适应下限；
-    /// 媒体增量：常规 +0 / 图片 +45 / 视频 +60 / 辅助 −30，备用端点增量减半。
-    /// 新配置请只使用 `initial_ttft_secs`。
-    #[serde(default = "default_header_wait_secs")]
-    pub header_wait_secs: u64,
-
-    /// 大文件判定阈值（MB，默认 8MB）
-    #[serde(default = "default_large_body_threshold_mb")]
-    pub large_body_threshold_mb: u64,
-
-    /// 大文件最多尝试次数（默认 1；默认只发一次，避免反复重传占满上行）
-    #[serde(default = "default_large_body_endpoint_attempts")]
-    pub large_body_endpoint_attempts: usize,
-
-    /// 是否启用上游 HTTP/2 自适应无自杀 PING 保活（默认 true；环境变量 ABV_HTTP2_KEEPALIVE=0 可强制关闭）
-    #[serde(default = "default_http2_keepalive_enabled")]
-    pub http2_keepalive_enabled: bool,
-}
-
-fn default_connect_secs() -> u64 {
-    10
-}
-
-fn default_min_upload_mbps() -> f64 {
-    0.8
-}
-
-fn default_extra_wait_ratio() -> f64 {
-    0.4
-}
-
-fn default_upload_stall_secs() -> u64 {
-    45
-}
-
-fn default_header_wait_secs() -> u64 {
-    0
-}
-
-fn default_large_body_threshold_mb() -> u64 {
-    8
-}
-
-fn default_large_body_endpoint_attempts() -> usize {
-    1
-}
-
-fn default_http2_keepalive_enabled() -> bool {
-    true
-}
-
-impl Default for UploadTimeoutConfig {
-    fn default() -> Self {
-        Self {
-            connect_secs: default_connect_secs(),
-            min_upload_mbps: default_min_upload_mbps(),
-            extra_wait_ratio: default_extra_wait_ratio(),
-            stall_secs: default_upload_stall_secs(),
-            header_wait_secs: default_header_wait_secs(),
-            large_body_threshold_mb: default_large_body_threshold_mb(),
-            large_body_endpoint_attempts: default_large_body_endpoint_attempts(),
-            http2_keepalive_enabled: default_http2_keepalive_enabled(),
-        }
-    }
-}
-
-impl UploadTimeoutConfig {
-    /// 归一化非法配置，避免 0 值或倒挂阈值导致发送阶段瞬间自断
-    pub fn normalized(mut self) -> Self {
-        self.connect_secs = self.connect_secs.clamp(3, 120);
-        self.min_upload_mbps = if self.min_upload_mbps.is_finite() {
-            self.min_upload_mbps.clamp(0.1, 1000.0)
-        } else {
-            default_min_upload_mbps()
-        };
-        self.extra_wait_ratio = if self.extra_wait_ratio.is_finite() {
-            self.extra_wait_ratio.clamp(0.0, 10.0)
-        } else {
-            default_extra_wait_ratio()
-        };
-        self.stall_secs = self.stall_secs.clamp(5, 600);
-        self.header_wait_secs = self.header_wait_secs.min(600);
-        self.large_body_threshold_mb = self.large_body_threshold_mb.max(1);
-        self.large_body_endpoint_attempts = self.large_body_endpoint_attempts.max(1);
-        self
-    }
-
-    /// 大体积请求阈值（字节）
-    pub fn large_body_threshold_bytes(&self) -> usize {
-        (self.large_body_threshold_mb as usize).saturating_mul(1024 * 1024)
-    }
-}
-
 /// 流式梯度超时配置 (首字响应、状态切换、推流滑动)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StreamTimeoutConfig {
@@ -1636,45 +1383,8 @@ impl TextSchedulerConfig {
     }
 }
 
-/// 模型账号绑定调度策略 (Fixes #4004)
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum ModelBindingPolicy {
-    /// 专属排他模式：该模型模式只能由指定账号提供服务，若无可用账号则阻断，不外溢
-    #[default]
-    Exclusive,
-    /// 优先调度模式：优先由指定账号提供服务，若均不可用或繁忙，降级回退到全池通用账号
-    Priority,
-}
-
-/// 模型账号绑定规则条目 (Fixes #4004)
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ModelAccountBinding {
-    /// 唯一规则 ID
-    #[serde(default = "default_model_binding_id")]
-    pub id: String,
-    /// 模型通配符模式 (如 `claude*`, `gemini-*-flash*`, `*pro*`)
-    pub pattern: String,
-    /// 绑定的账号 ID 列表
-    #[serde(default)]
-    pub account_ids: Vec<String>,
-    /// 调度策略 (Exclusive 专属 / Priority 优先)
-    #[serde(default)]
-    pub policy: ModelBindingPolicy,
-    /// 是否启用
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-}
-
-fn default_model_binding_id() -> String {
-    uuid::Uuid::new_v4().to_string()
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct AcpConfig {
-    /// 启用后所有上游请求改走 `agy acp`，账号池不再参与
-    #[serde(default)]
-    pub enabled: bool,
     /// agy 可执行文件路径；None 或空白表示从 PATH 查找
     #[serde(default)]
     pub agy_path: Option<String>,
@@ -1688,10 +1398,6 @@ pub struct AcpConfig {
 pub struct ProxyConfig {
     /// 是否启用反代服务
     pub enabled: bool,
-
-    /// 全局模型账号绑定规则列表 (Model Account Bindings)
-    #[serde(default)]
-    pub model_bindings: Vec<ModelAccountBinding>,
 
     /// 是否允许局域网访问
     /// - false: 仅本机访问 127.0.0.1（默认，隐私优先）
@@ -1767,40 +1473,10 @@ pub struct ProxyConfig {
     #[serde(default)]
     pub acp: AcpConfig,
 
-    /// 是否只在 /v1/models 中暴露真实配额模型（隐藏内置虚拟别名）
-    #[serde(default)]
-    pub only_raw_quota_models: bool,
-
-    /// [Issue #4358] 是否隐藏/禁止调用官方客户端未展示的后台或占位模型（如 gemini-3.5-flash-lite）。
-    /// 开启后统一作用于 /v1/models 展示、入站反代门禁与自动预热。
-    #[serde(default)]
-    pub hide_unlisted_official_models: bool,
-
     /// [Issue #4358] 自定义隐藏/禁止调用的模型 ID 黑名单（大小写不敏感）。
     /// 统一作用于 /v1/models 展示、入站反代门禁与自动预热。
     #[serde(default)]
     pub blocked_models: Vec<String>,
-
-    /// 自定义 User-Agent 请求头 (可选覆盖)
-    #[serde(default)]
-    pub user_agent_override: Option<String>,
-
-    /// 官方 Hub 版本自定义覆盖 (如 "2.23.1")
-    #[serde(default)]
-    pub hub_version: Option<String>,
-
-    /// 官方构建提交编号 (CL) 自定义覆盖 (如 "998881661")
-    #[serde(default)]
-    pub hub_cl: Option<String>,
-
-    /// Hub User-Agent platform: "windows" (default) or "linux".
-    /// Both platforms use the same existing Hub version/CL selection logic.
-    #[serde(default)]
-    pub hub_platform: Option<String>,
-
-    /// 账号调度配置 (粘性会话/限流重试)
-    #[serde(default)]
-    pub scheduling: crate::proxy::sticky_config::StickySessionConfig,
 
     /// 实验性功能配置
     #[serde(default)]
@@ -1809,16 +1485,6 @@ pub struct ProxyConfig {
     /// 安全监控配置 (IP 黑白名单)
     #[serde(default)]
     pub security_monitor: SecurityMonitorConfig,
-
-    /// 固定账号模式的账号ID (Fixed Account Mode)
-    /// - None: 使用轮询模式
-    /// - Some(account_id): 固定使用指定账号
-    #[serde(default)]
-    pub preferred_account_id: Option<String>,
-
-    /// Saved User-Agent string (persisted even when override is disabled)
-    #[serde(default)]
-    pub saved_user_agent: Option<String>,
 
     /// Thinking Budget 配置
     /// 控制如何处理 AI 深度思考时的 Token 预算
@@ -1848,10 +1514,6 @@ pub struct ProxyConfig {
     #[serde(default)]
     pub text_scheduler: TextSchedulerConfig,
 
-    /// 代理池配置
-    #[serde(default)]
-    pub proxy_pool: ProxyPoolConfig,
-
     /// 多模态交互与保鲜滑窗配置
     #[serde(default)]
     pub multimodal: MultimodalConfig,
@@ -1859,16 +1521,6 @@ pub struct ProxyConfig {
     /// 流式梯度超时配置 (首字响应、状态切换、推流滑动)
     #[serde(default)]
     pub stream_timeouts: StreamTimeoutConfig,
-
-    /// 上游发送阶段分级超时配置 (连接 → 上传 → 等待响应头)
-    #[serde(default)]
-    pub upload_timeouts: UploadTimeoutConfig,
-
-    /// 遇到限流账号自动进小黑屋 (QoS 降速熔断守卫)
-    /// - false: 默认关闭。直接忽略校验时长，不标记疑似限速，不进小黑屋，不解绑会话。
-    /// - true: 开启。当账号 TTFT 显著异常时标记疑似限速，累计超标关入小黑屋并解绑会话。
-    #[serde(default)]
-    pub qos_auto_jail: bool,
 }
 
 /// Request log retention policy.
@@ -2026,7 +1678,6 @@ impl Default for ProxyConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            model_bindings: Vec::new(),
             allow_lan_access: false, // 默认仅本机访问，隐私优先
             bind_host: None,
             auth_mode: ProxyAuthMode::default(),
@@ -2045,29 +1696,17 @@ impl Default for ProxyConfig {
             debug_logging: DebugLoggingConfig::default(),
             upstream_proxy: UpstreamProxyConfig::default(),
             acp: AcpConfig::default(),
-            only_raw_quota_models: false,
-            hide_unlisted_official_models: false,
             blocked_models: Vec::new(),
-            scheduling: crate::proxy::sticky_config::StickySessionConfig::default(),
             experimental: ExperimentalConfig::default(),
             security_monitor: SecurityMonitorConfig::default(),
-            preferred_account_id: None, // 默认使用轮询模式
-            user_agent_override: None,
-            hub_version: None,
-            hub_cl: None,
-            hub_platform: None,
-            saved_user_agent: None,
             thinking_budget: ThinkingBudgetConfig::default(),
             global_system_prompt: GlobalSystemPromptConfig::default(),
             prompt_rewrite: PromptRewriteConfig::default(),
-            proxy_pool: ProxyPoolConfig::default(),
             multimodal: MultimodalConfig::default(),
             stream_timeouts: StreamTimeoutConfig::default(),
-            upload_timeouts: UploadTimeoutConfig::default(),
             image_thinking_mode: None,
             image_scheduler: ImageSchedulerConfig::default(),
             text_scheduler: TextSchedulerConfig::default(),
-            qos_auto_jail: false,
         }
     }
 }
@@ -2108,101 +1747,39 @@ impl ProxyConfig {
     }
 }
 
-/// 代理认证信息
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProxyAuth {
-    pub username: String,
-    #[serde(
-        serialize_with = "crate::utils::crypto::serialize_password",
-        deserialize_with = "crate::utils::crypto::deserialize_password"
-    )]
-    pub password: String,
-}
-
-/// 单个代理配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProxyEntry {
-    pub id: String,   // 唯一标识
-    pub name: String, // 显示名称
-    pub url: String,  // 代理地址 (http://, https://, socks5://, socks5h://)
-    #[serde(default)]
-    pub skip_tls_verify: bool, // 是否跳过该代理客户端的 TLS 证书校验
-    pub auth: Option<ProxyAuth>, // 认证信息 (可选)
-    pub enabled: bool, // 是否启用
-    pub priority: i32, // 优先级 (数字越小优先级越高)
-    pub tags: Vec<String>, // 标签 (如 "美国", "住宅IP")
-    pub max_accounts: Option<usize>, // 最大绑定账号数 (0 = 无限制)
-    pub health_check_url: Option<String>, // 健康检查 URL
-    pub last_check_time: Option<i64>, // 上次检查时间
-    pub is_healthy: bool, // 健康状态
-    pub latency: Option<u64>, // 延迟 (毫秒) [NEW]
-}
-
-/// 代理池配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProxyPoolConfig {
-    pub enabled: bool, // 是否启用代理池
-    // pub mode: ProxyPoolMode,        // [REMOVED] 代理池模式，统一为 Hybrid 逻辑
-    pub proxies: Vec<ProxyEntry>,         // 代理列表
-    pub health_check_interval: u64,       // 健康检查间隔 (秒)
-    pub auto_failover: bool,              // 自动故障转移
-    pub strategy: ProxySelectionStrategy, // 代理选择策略
-    /// 严格代理模式：禁用自动回退到其他池节点/全局上游代理/直连，节点不可用时直接返回显式错误
-    #[serde(default)]
-    pub strict_mode: bool,
-    /// 账号到代理的绑定关系 (account_id -> proxy_id)，持久化存储
-    #[serde(default)]
-    pub account_bindings: HashMap<String, String>,
-}
-
-impl Default for ProxyPoolConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            // mode: ProxyPoolMode::Global,
-            proxies: Vec::new(),
-            health_check_interval: 300,
-            auto_failover: true,
-            strategy: ProxySelectionStrategy::Priority,
-            strict_mode: false,
-            account_bindings: HashMap::new(),
-        }
-    }
-}
-
-/// 代理选择策略
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum ProxySelectionStrategy {
-    /// 轮询: 依次使用
-    RoundRobin,
-    /// 随机: 随机选择
-    Random,
-    /// 优先级: 按 priority 字段排序
-    Priority,
-    /// 最少连接: 选择当前使用最少的代理
-    LeastConnections,
-    /// 加权轮询: 根据健康状态和优先级
-    WeightedRoundRobin,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn redact_proxy_url_strips_embedded_credentials() {
+        for (raw, shown) in [
+            ("http://alice:s3cr3t@10.0.0.5:8080", "http://10.0.0.5:8080/"),
+            (
+                "socks5h://bob:pass@127.0.0.1:1080",
+                "socks5h://127.0.0.1:1080",
+            ),
+            ("127.0.0.1:8080", "http://127.0.0.1:8080/"),
+            (
+                "http://alice:p@ss@word@[bad]:8080/path?q=@x",
+                "http://***REDACTED***@[bad]:8080/path?q=@x",
+            ),
+        ] {
+            assert_eq!(super::redact_proxy_url(raw), shown);
+        }
+    }
+
+    #[test]
     fn acp_config_defaults_for_legacy_proxy_config() {
-        // 旧配置文件不包含 acp 字段，反序列化后应保持关闭且路径为空
+        // 旧配置文件不包含 acp 字段
         let json = r#"{"enabled":false,"port":8045,"api_key":"sk-test","auto_start":false}"#;
         let cfg: ProxyConfig = serde_json::from_str(json).unwrap();
         assert_eq!(cfg.acp, AcpConfig::default());
-        assert!(!cfg.acp.enabled);
         assert!(cfg.acp.agy_path.is_none());
         assert!(cfg.acp.gemini_dir.is_none());
 
-        // acp 内部字段部分缺失时同样回退默认值
+        // 旧的 enabled 开关已无意义，出现时忽略
         let partial: AcpConfig = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
-        assert!(partial.enabled);
         assert_eq!(partial.agy_path, None);
         assert_eq!(partial.gemini_dir, None);
     }
@@ -2210,7 +1787,6 @@ mod tests {
     #[test]
     fn acp_config_roundtrip_preserves_fields() {
         let original = AcpConfig {
-            enabled: true,
             agy_path: Some("/opt/agy/bin/agy".to_string()),
             gemini_dir: Some("/tmp/agy-gemini".to_string()),
         };
@@ -2260,77 +1836,6 @@ mod tests {
         // 测试边缘情况
         assert_eq!(normalize_proxy_url(""), "");
         assert_eq!(normalize_proxy_url("   "), "");
-    }
-
-    #[test]
-    fn upload_timeout_config_roundtrip_and_normalization() {
-        let cfg = UploadTimeoutConfig {
-            connect_secs: 0,
-            min_upload_mbps: 0.0,
-            extra_wait_ratio: 99.0,
-            stall_secs: 1,
-            header_wait_secs: 999,
-            large_body_threshold_mb: 0,
-            large_body_endpoint_attempts: 0,
-            http2_keepalive_enabled: false,
-        };
-        let normalized = cfg.clone().normalized();
-        assert_eq!(normalized.connect_secs, 3);
-        assert_eq!(normalized.min_upload_mbps, 0.1);
-        assert_eq!(normalized.extra_wait_ratio, 10.0);
-        assert_eq!(normalized.stall_secs, 5);
-        assert_eq!(normalized.header_wait_secs, 600);
-        assert_eq!(normalized.large_body_threshold_mb, 1);
-        assert_eq!(normalized.large_body_endpoint_attempts, 1);
-        assert!(!normalized.http2_keepalive_enabled);
-
-        // 配置必须完整 round-trip；缺失字段回退默认值，不得静默丢字段。
-        let json = serde_json::to_string(&cfg).unwrap();
-        let back: UploadTimeoutConfig = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, cfg);
-        let partial: UploadTimeoutConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(partial, UploadTimeoutConfig::default());
-        assert!(partial.http2_keepalive_enabled);
-    }
-
-    #[test]
-    fn upload_timeout_config_http2_keepalive_env_override() {
-        let _guard = TEST_CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let prev_global = GLOBAL_UPLOAD_TIMEOUT_CONFIG
-            .get()
-            .and_then(|lock| lock.read().ok())
-            .map(|cfg| cfg.clone());
-        let prev_abv = std::env::var_os("ABV_HTTP2_KEEPALIVE");
-        let prev_antigravity = std::env::var_os("ANTIGRAVITY_HTTP2_KEEPALIVE");
-
-        std::env::remove_var("ABV_HTTP2_KEEPALIVE");
-        std::env::remove_var("ANTIGRAVITY_HTTP2_KEEPALIVE");
-
-        update_upload_timeout_config(UploadTimeoutConfig {
-            http2_keepalive_enabled: true,
-            ..UploadTimeoutConfig::default()
-        });
-        assert!(get_upload_timeout_config().http2_keepalive_enabled);
-
-        std::env::set_var("ANTIGRAVITY_HTTP2_KEEPALIVE", "0");
-        assert!(!get_upload_timeout_config().http2_keepalive_enabled);
-
-        // ABV_HTTP2_KEEPALIVE 优先级高于 ANTIGRAVITY_HTTP2_KEEPALIVE
-        std::env::set_var("ABV_HTTP2_KEEPALIVE", "true");
-        assert!(get_upload_timeout_config().http2_keepalive_enabled);
-
-        std::env::set_var("ABV_HTTP2_KEEPALIVE", "off");
-        assert!(!get_upload_timeout_config().http2_keepalive_enabled);
-
-        match prev_abv {
-            Some(v) => std::env::set_var("ABV_HTTP2_KEEPALIVE", v),
-            None => std::env::remove_var("ABV_HTTP2_KEEPALIVE"),
-        }
-        match prev_antigravity {
-            Some(v) => std::env::set_var("ANTIGRAVITY_HTTP2_KEEPALIVE", v),
-            None => std::env::remove_var("ANTIGRAVITY_HTTP2_KEEPALIVE"),
-        }
-        update_upload_timeout_config(prev_global.unwrap_or_default());
     }
 
     #[test]

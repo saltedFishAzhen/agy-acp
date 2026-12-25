@@ -1,22 +1,20 @@
-//! 请求级全局预算与重放护栏（协议无关的 Pipeline 横切能力）
+//! 请求级全局预算（协议无关的 Pipeline 横切能力）
 //!
 //! # 为什么放在 Pipeline 而不是各 handler
 //!
 //! 四大协议适配器（OpenAI Responses / OpenAI Chat Completions / Anthropic Claude /
 //! Google Gemini）最终都汇聚到同一个厂商无关的上游客户端
-//! `upstream::client::call_v1_internal_with_headers`。把预算与重放护栏收敛在这里，
+//! `upstream::client::call`。把预算收敛在这里，
 //! 可以保证四条链路**只有一份实现、一个上限**，不会随协议各自漂移。
 //!
-//! # 三件职责
+//! # 两件职责
 //!
-//! 1. **时间预算**：入口中间件创建截止时刻；上游客户端把每次调用的内部预算夹到剩余值；
-//!    耗尽即返回终态错误，各 handler 统一“不罚账号、不跨账号重放、直接 504”。
-//! 2. **重放护栏**：同一个请求内对**大 body** 的上游调用次数设上限，
-//!    避免 429/5xx 轮换把同一份几百 KB 的报文体反复上传（带宽维度的笛卡尔积）。
-//! 3. **规模提示**：handler 把真实估算 token 数写进来，供首字节预算按真实 prefill
+//! 1. **时间预算**：入口中间件创建截止时刻；上游客户端把每次调用夹到剩余值；
+//!    耗尽即返回终态错误，各 handler 统一不再重试、直接 504。
+//! 2. **规模提示**：handler 把真实估算 token 数写进来，供首字节预算按真实 prefill
 //!    规模选取，而不是只靠 `body_len / 3.5` 猜（工具 schema 大或含 base64 图片时会低估）。
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task_local;
@@ -33,19 +31,6 @@ pub const MAX_EXTENDED_GATEWAY_REQUEST_BUDGET_SECS: u64 = 3600;
 /// 单个上游尝试允许的最小剩余预算（秒）：低于它就不再发起新尝试
 pub const MIN_ATTEMPT_BUDGET_SECS: u64 = 5;
 
-/// 认定为“大 body”的重放护栏阈值（字节）
-///
-/// 4MB ≈ 1M token 文本或大型多模态请求。低于它的常规长文本长上下文（例如 900KB~2MB）
-/// 在遭遇上游偶发超时或瞬态限流时，允许正常跨账号轮换容灾；
-/// 高于 4MB 的巨型报文（如高分辨率视频/巨幅多图）则受严格的调用次数护栏保护。
-pub const REPLAY_GUARD_BODY_BYTES: usize = 4 * 1024 * 1024;
-
-/// 大 body 在**同一个客户端请求内**允许的上游调用次数上限（含首次）
-///
-/// 允许最多 3 次尝试（含首选账号与 2 次跨账号故障转移）。超过即视为“跨账号重放放大”，
-/// 直接终态失败，交由客户端决定是否重试。
-pub const MAX_LARGE_BODY_UPSTREAM_CALLS: usize = 3;
-
 task_local! {
     /// 当前请求的上下文（仅由请求入口中间件注入）
     static REQUEST_CONTEXT: Arc<RequestContext>;
@@ -54,17 +39,16 @@ task_local! {
 /// 一条客户端请求在网关内部的运行期上下文
 pub struct RequestContext {
     deadline: std::time::Instant,
-    upstream_calls: AtomicUsize,
     estimated_tokens: AtomicU32,
     allow_local_files: AtomicBool,
-    model_access: parking_lot::RwLock<Option<(crate::models::account::ModelAccessRule, String)>>,
+    model_access:
+        parking_lot::RwLock<Option<(crate::models::model_access::ModelAccessRule, String)>>,
 }
 
 impl RequestContext {
     pub fn new(deadline: std::time::Instant) -> Arc<Self> {
         Arc::new(Self {
             deadline,
-            upstream_calls: AtomicUsize::new(0),
             estimated_tokens: AtomicU32::new(0),
             allow_local_files: AtomicBool::new(false),
             model_access: parking_lot::RwLock::new(None),
@@ -78,7 +62,7 @@ impl RequestContext {
     /// Authentication installs the rule before dispatch. Adapters only supply the original alias.
     pub fn set_model_access(
         &self,
-        rule: Option<crate::models::account::ModelAccessRule>,
+        rule: Option<crate::models::model_access::ModelAccessRule>,
         requested: &str,
     ) {
         *self.model_access.write() = rule.map(|rule| (rule, requested.to_owned()));
@@ -110,24 +94,17 @@ impl RequestContext {
             .as_secs()
     }
 
-    /// 派生一个“共享截止时刻、但独立计数/独立估算”的子上下文
+    /// 派生一个“共享截止时刻、但独立估算”的子上下文
     ///
-    /// 用于同一请求内并行的子任务（例如一次生成 n 张图片）：它们共享同一个 270s 总预算，
-    /// 但各自是不同的 body，不能共用「大 body 重放次数」计数器——
-    /// 否则正常的并行会被误判成“重放放大”，第 3 张图就会被护栏拦下。
+    /// 用于同一请求内并行的子任务（例如一次生成 n 张图片）：它们共享同一个总预算，
+    /// 但各自是不同的 body。
     pub fn fork(&self) -> Arc<Self> {
         Arc::new(Self {
             deadline: self.deadline,
-            upstream_calls: AtomicUsize::new(0),
             estimated_tokens: AtomicU32::new(self.estimated_tokens.load(Ordering::Relaxed)),
             allow_local_files: AtomicBool::new(self.allow_local_files.load(Ordering::Relaxed)),
             model_access: parking_lot::RwLock::new(self.model_access.read().clone()),
         })
-    }
-
-    /// 记录一次上游调用并返回其序号（1-based）
-    fn register_upstream_call(&self) -> usize {
-        self.upstream_calls.fetch_add(1, Ordering::Relaxed) + 1
     }
 }
 
@@ -210,7 +187,7 @@ pub async fn scope<F: std::future::Future>(ctx: Arc<RequestContext>, fut: F) -> 
 /// 在「可选」上下文上挂载请求预算（`None` 时直接执行）
 ///
 /// task_local 不会跨 `tokio::spawn` 传递：图片生成等 `JoinSet` 子任务必须在**spawn 前**
-/// 捕获 `current()`，再在子任务内用本函数恢复，否则既看不到截止时刻，也不会被重放护栏计数。
+/// 捕获 `current()`，再在子任务内用本函数恢复，否则看不到截止时刻。
 pub async fn scope_optional<F: std::future::Future>(
     ctx: Option<Arc<RequestContext>>,
     fut: F,
@@ -300,31 +277,6 @@ pub fn can_read_local_files() -> bool {
         .unwrap_or(false)
 }
 
-/// 读取当前生效的大 body 判定门限（优先遵从用户在 GUI 配置的 large_body_threshold_mb，默认保底 4MB）
-pub fn replay_guard_threshold_bytes() -> usize {
-    let cfg_bytes = crate::proxy::get_upload_timeout_config().large_body_threshold_bytes();
-    if cfg_bytes > 0 {
-        cfg_bytes
-    } else {
-        REPLAY_GUARD_BODY_BYTES
-    }
-}
-
-/// 登记一次上游调用，并在“大 body + 超出重放上限”时拒绝
-///
-/// 返回 `Err(已发生的调用次数)` 表示本次调用被护栏拦下。
-pub fn register_upstream_call(body_len: usize) -> Result<(), usize> {
-    let Some(ctx) = current() else {
-        return Ok(());
-    };
-    let call_no = ctx.register_upstream_call();
-    let threshold = replay_guard_threshold_bytes();
-    if body_len >= threshold && call_no > MAX_LARGE_BODY_UPSTREAM_CALLS {
-        return Err(call_no);
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,53 +319,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn large_body_replay_is_capped_but_small_body_is_not() {
-        let threshold = replay_guard_threshold_bytes();
-        scope(RequestContext::new(deadline_now()), async move {
-            // 大 body：前 MAX_LARGE_BODY_UPSTREAM_CALLS 次放行，超额则拒绝
-            for _ in 0..MAX_LARGE_BODY_UPSTREAM_CALLS {
-                assert!(register_upstream_call(threshold).is_ok());
-            }
-            assert_eq!(
-                register_upstream_call(threshold),
-                Err(MAX_LARGE_BODY_UPSTREAM_CALLS + 1),
-                "large-body upstream call beyond limit must be blocked"
-            );
-        })
-        .await;
-
-        scope(RequestContext::new(deadline_now()), async {
-            // 小 body（如常规请求）：不设次数上限
-            for _ in 0..20 {
-                assert!(register_upstream_call(1024).is_ok());
-            }
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn fork_shares_deadline_but_resets_replay_counter() {
-        // 并行子任务（如一次生成 n 张图）共享同一个截止时刻，但重放计数必须各算各的：
-        // 否则第 4 张图就会被“大 body 重放上限”误拦。
-        let threshold = replay_guard_threshold_bytes();
+    async fn fork_shares_deadline_but_keeps_its_own_estimate() {
         let parent = RequestContext::new(deadline_now());
         let child = parent.fork();
         assert_eq!(child.deadline, parent.deadline);
-
-        scope(parent, async move {
-            for _ in 0..MAX_LARGE_BODY_UPSTREAM_CALLS {
-                assert!(register_upstream_call(threshold).is_ok());
-            }
-            assert!(register_upstream_call(threshold).is_err());
-
-            scope(child, async move {
-                for _ in 0..MAX_LARGE_BODY_UPSTREAM_CALLS {
-                    assert!(register_upstream_call(threshold).is_ok());
-                }
-            })
-            .await;
-        })
-        .await;
+        scope(child, async { set_estimated_tokens(42) }).await;
+        scope(parent, async { assert_eq!(estimated_tokens(), None) }).await;
     }
 
     #[tokio::test]

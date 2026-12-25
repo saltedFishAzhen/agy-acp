@@ -44,7 +44,6 @@ export interface ProxyRequestLog {
     input_tokens?: number;
     output_tokens?: number;
     cached_tokens?: number;
-    account_email?: string;
     protocol?: string;
 }
 
@@ -757,7 +756,7 @@ export const RequestDetailModal: React.FC<RequestDetailModalProps> = ({ log, onC
                     {/* Metadata Section */}
                     {showMetadata && (
                         <div className="bg-white dark:bg-base-200 p-3 sm:p-3.5 rounded-xl border border-gray-200 dark:border-base-300 shadow-sm shrink-0 text-xs transition-all duration-200">
-                            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-[1.1fr_0.8fr_auto_0.8fr_1.2fr_1.3fr] gap-3 items-center">
+                            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-[1.1fr_0.8fr_auto_0.8fr_1.5fr] gap-3 items-center">
                                 <div>
                                     <span className="block text-gray-500 dark:text-gray-400 uppercase font-bold text-[10px] tracking-wider whitespace-nowrap">{t('monitor.details.time')}</span>
                                     <span className="font-mono font-semibold text-gray-900 dark:text-white text-xs truncate block" title={new Date(log.timestamp).toLocaleString()}>{new Date(log.timestamp).toLocaleString()}</span>
@@ -819,10 +818,6 @@ export const RequestDetailModal: React.FC<RequestDetailModalProps> = ({ log, onC
                                     {log.upstream_model && log.upstream_model !== log.mapped_model && (
                                         <span className="font-mono text-amber-600 dark:text-amber-400 truncate block text-[11px]" title={`${t('monitor.details.upstream_model', 'Upstream Model')}: ${log.upstream_model}`}>⚡ {log.upstream_model}</span>
                                     )}
-                                </div>
-                                <div>
-                                    <span className="block text-gray-500 dark:text-gray-400 uppercase font-bold text-[10px] tracking-wider">{t('monitor.details.account_used')}</span>
-                                    <span className="font-mono font-medium text-gray-900 dark:text-white truncate block text-xs" title={log.account_email || '-'}>{log.account_email || '-'}</span>
                                 </div>
                             </div>
                         </div>

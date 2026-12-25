@@ -1,3 +1,6 @@
+use crate::proxy::client_names::{
+    backup_path, DISPLAY_NAME as PROVIDER_DISPLAY_NAME, LEGACY_PROVIDER_ID, PROVIDER_ID,
+};
 use serde::{Deserialize, Serialize};
 use std::{env, fs, path::PathBuf, time::Duration};
 use tokio::process::Command;
@@ -9,10 +12,8 @@ const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 const HERMES_DIR: &str = ".hermes";
 const HERMES_CONFIG_FILE: &str = "config.yaml";
-const BACKUP_SUFFIX: &str = ".antigravity-manager.bak";
-const PROVIDER_ID: &str = "antigravity-manager";
-const PROVIDER_DISPLAY_NAME: &str = "Antigravity Manager";
-const PROVIDER_REF: &str = "custom:antigravity-manager";
+const PROVIDER_REF: &str = "custom:agy-acp";
+const LEGACY_PROVIDER_REF: &str = "custom:antigravity-manager";
 const EMPTY_CONFIG: &str = "{}\n";
 
 static HERMES_CONFIG_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -50,13 +51,7 @@ fn get_config_path() -> Option<PathBuf> {
 }
 
 fn get_backup_path() -> Option<PathBuf> {
-    get_config_path().map(|path| {
-        path.with_file_name(format!(
-            "{}{}",
-            path.file_name().unwrap_or_default().to_string_lossy(),
-            BACKUP_SUFFIX
-        ))
-    })
+    get_config_path().map(|path| backup_path(&path))
 }
 
 fn normalize_base_url(input: &str) -> String {
@@ -253,11 +248,7 @@ fn atomically_write_source(path: &PathBuf, source: &str) -> Result<(), String> {
 }
 
 fn create_backup(path: &PathBuf) -> Result<(), String> {
-    let backup = path.with_file_name(format!(
-        "{}{}",
-        path.file_name().unwrap_or_default().to_string_lossy(),
-        BACKUP_SUFFIX
-    ));
+    let backup = backup_path(path);
     if !backup.exists() {
         // Preserve an empty baseline too, so the first sync can be undone.
         atomically_write_source(&backup, &read_hermes_source(path)?)?;
@@ -498,6 +489,31 @@ fn restore_mapping(current: &mut YamlDoc, backup: &YamlDoc, path: &str) -> Resul
     Ok(())
 }
 
+/// 接管改名前写入的提供商；当前名称已存在时以它为准。
+fn adopt_legacy_names(doc: &mut YamlDoc) -> Result<(), String> {
+    let legacy = format!("/providers/{LEGACY_PROVIDER_ID}");
+    if let Some(entry) = extract_fragment(doc, &legacy)? {
+        let current = format!("/providers/{PROVIDER_ID}");
+        if resolve_optional(doc, &current).is_none() {
+            upsert(doc, &current, &entry)?;
+        }
+        remove(doc, &legacy)?;
+    }
+    if scalar_at(doc, "/model/provider").is_some_and(|provider| {
+        matches!(provider.as_str(), LEGACY_PROVIDER_REF | LEGACY_PROVIDER_ID)
+    }) {
+        upsert(doc, "/model/provider", &string_fragment(PROVIDER_REF)?)?;
+    }
+    Ok(())
+}
+
+/// 解析一份配置或它的备份，并接管其中的旧名称。
+fn parse_config(source: &str) -> Result<YamlDoc, String> {
+    let mut doc = parse_doc(source)?;
+    adopt_legacy_names(&mut doc)?;
+    Ok(doc)
+}
+
 fn is_managed_provider(provider: &str) -> bool {
     matches!(provider, PROVIDER_REF | PROVIDER_ID)
 }
@@ -557,8 +573,8 @@ fn apply_sync_losslessly(
     backup: Option<&str>,
 ) -> Result<String, String> {
     let line_ending = preferred_line_ending(source);
-    let mut doc = parse_doc(source)?;
-    let backup = backup.map(parse_doc).transpose()?;
+    let mut doc = parse_config(source)?;
+    let backup = backup.map(parse_config).transpose()?;
     ensure_root_mapping(&mut doc)?;
     ensure_mapping(&mut doc, "/providers")?;
     let provider = format!("/providers/{PROVIDER_ID}");
@@ -620,8 +636,8 @@ fn apply_sync_losslessly(
 }
 
 fn apply_clear_losslessly(source: &str, backup: Option<&str>) -> Result<(String, bool), String> {
-    let mut doc = parse_doc(source)?;
-    let backup_doc = backup.map(parse_doc).transpose()?;
+    let mut doc = parse_config(source)?;
+    let backup_doc = backup.map(parse_config).transpose()?;
     let mut changed = false;
 
     if scalar_at(&doc, "/model/provider").is_some_and(|provider| is_managed_provider(&provider)) {
@@ -643,8 +659,8 @@ fn apply_clear_losslessly(source: &str, backup: Option<&str>) -> Result<(String,
 
 fn apply_restore_losslessly(current: &str, backup: &str) -> Result<String, String> {
     let _current_source = current;
-    let mut current = parse_doc(current)?;
-    let backup = parse_doc(backup)?;
+    let mut current = parse_config(current)?;
+    let backup = parse_config(backup)?;
     ensure_root_mapping(&mut current)?;
     let provider = format!("/providers/{PROVIDER_ID}");
     if is_mapping_at(&backup, &provider) {
@@ -778,7 +794,7 @@ fn read_config_state(proxy_url: Option<String>) -> HermesConfigState {
     let Ok(source) = read_hermes_source(&path) else {
         return state;
     };
-    let Ok(doc) = parse_doc(&source) else {
+    let Ok(doc) = parse_config(&source) else {
         return state;
     };
     let provider = format!("/providers/{PROVIDER_ID}");
@@ -836,7 +852,7 @@ pub fn sync_hermes_provider(
         .filter(|model| !model.trim().is_empty())
         .or_else(|| models.first().map(String::as_str));
     if activate && selected_default.is_none() {
-        return Err("Select a default model before activating Antigravity Manager".to_string());
+        return Err("Select a default model before activating Agy ACP".to_string());
     }
     if activate
         && !discover_models
@@ -980,6 +996,49 @@ pub async fn get_hermes_config_content() -> Result<String, String> {
 mod tests {
     use super::*;
 
+    const RENAMED_SOURCE: &str = "# top\nproviders:\n  antigravity-manager:\n    api: http://127.0.0.1:8045/v1\n    api_key: sk-old\n    custom: keep\n  other:\n    api: https://example.test/v1 # keep\nmodel:\n  provider: custom:antigravity-manager\n  default: gemini\n  temperature: 0.7\n";
+
+    #[test]
+    fn provider_written_before_the_rename_is_adopted_on_sync() {
+        let updated = apply_sync_losslessly(
+            RENAMED_SOURCE,
+            "http://127.0.0.1:8045/v1",
+            "sk-new",
+            true,
+            &[],
+            true,
+            Some("gemini"),
+            None,
+        )
+        .unwrap();
+        assert!(!updated.contains("antigravity"), "{updated}");
+        let doc = parse_doc(&updated).unwrap();
+        assert_eq!(
+            scalar_at(&doc, "/providers/agy-acp/api_key").as_deref(),
+            Some("sk-new")
+        );
+        assert_eq!(
+            scalar_at(&doc, "/providers/agy-acp/custom").as_deref(),
+            Some("keep")
+        );
+        assert_eq!(
+            scalar_at(&doc, "/model/provider").as_deref(),
+            Some(PROVIDER_REF)
+        );
+        assert!(updated.contains("api: https://example.test/v1 # keep"));
+    }
+
+    #[test]
+    fn provider_written_before_the_rename_can_be_cleared() {
+        let (cleared, changed) = apply_clear_losslessly(RENAMED_SOURCE, None).unwrap();
+        assert!(changed);
+        assert!(
+            !cleared.contains("antigravity") && !cleared.contains("agy-acp"),
+            "{cleared}"
+        );
+        assert!(cleared.contains("temperature: 0.7") && cleared.contains("example.test"));
+    }
+
     fn version_probe_test_command(mode: &str) -> Command {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
@@ -988,13 +1047,13 @@ mod tests {
                 "proxy::hermes_sync::tests::version_probe_subprocess_helper",
                 "--nocapture",
             ])
-            .env("ANTIGRAVITY_HERMES_VERSION_PROBE_TEST", mode);
+            .env("AGY_ACP_HERMES_VERSION_PROBE_TEST", mode);
         command
     }
 
     #[test]
     fn version_probe_subprocess_helper() {
-        match std::env::var("ANTIGRAVITY_HERMES_VERSION_PROBE_TEST").as_deref() {
+        match std::env::var("AGY_ACP_HERMES_VERSION_PROBE_TEST").as_deref() {
             Ok("success") => println!("Hermes Agent v0.21.3 (2026.9.14)"),
             Ok("timeout") => std::thread::sleep(Duration::from_secs(60)),
             _ => {}
@@ -1053,18 +1112,15 @@ mod tests {
         .unwrap();
         let parsed = doc(&updated);
         assert_eq!(
-            scalar_at(&parsed, "/providers/antigravity-manager/api").as_deref(),
+            scalar_at(&parsed, "/providers/agy-acp/api").as_deref(),
             Some("http://127.0.0.1:8045/v1")
         );
-        assert_eq!(
-            string_list_at(&parsed, "/providers/antigravity-manager/models"),
-            models
-        );
+        assert_eq!(string_list_at(&parsed, "/providers/agy-acp/models"), models);
     }
 
     #[test]
     fn sync_preserves_comments_formatting_and_unrelated_providers() {
-        let source = "# user header\nproviders: # provider registry\n  other:\n    api: 'https://example.test/v1' # untouched\n  antigravity-manager:\n    name: Old Name # managed comment\n    api: http://old.test/v1 # endpoint comment\n    api_key: old-key # credential comment\n    transport: chat_completions\n    discover_models: false\n    models:\n      - old-model # model comment\ndisplay: {theme: custom} # flow stays flow\n";
+        let source = "# user header\nproviders: # provider registry\n  other:\n    api: 'https://example.test/v1' # untouched\n  agy-acp:\n    name: Old Name # managed comment\n    api: http://old.test/v1 # endpoint comment\n    api_key: old-key # credential comment\n    transport: chat_completions\n    discover_models: false\n    models:\n      - old-model # model comment\ndisplay: {theme: custom} # flow stays flow\n";
         let updated = apply_sync_losslessly(
             source,
             "http://127.0.0.1:8045/v1",
@@ -1079,7 +1135,7 @@ mod tests {
         for expected in [
             "# user header\nproviders: # provider registry",
             "api: 'https://example.test/v1' # untouched",
-            "name: Antigravity Manager # managed comment",
+            "name: Agy ACP # managed comment",
             "api: http://127.0.0.1:8045/v1 # endpoint comment",
             "api_key: sk-new # credential comment",
             "- new-model # model comment",
@@ -1094,7 +1150,7 @@ mod tests {
 
     #[test]
     fn identical_sync_is_byte_for_byte_unchanged() {
-        let source = "# exact bytes\nproviders:\n  antigravity-manager:\n    name: 'Antigravity Manager'\n    api: http://127.0.0.1:8045/v1\n    api_key: sk-test\n    transport: chat_completions\n    discover_models: true\nother: 0x10 # spelling\n";
+        let source = "# exact bytes\nproviders:\n  agy-acp:\n    name: 'Agy ACP'\n    api: http://127.0.0.1:8045/v1\n    api_key: sk-test\n    transport: chat_completions\n    discover_models: true\nother: 0x10 # spelling\n";
         assert_eq!(
             apply_sync_losslessly(
                 source,
@@ -1129,7 +1185,7 @@ mod tests {
         .unwrap();
 
         assert!(updated.starts_with(toolsets));
-        assert!(updated.contains("  antigravity-manager:\n"));
+        assert!(updated.contains("  agy-acp:\n"));
         assert!(parse_doc(&updated).is_ok());
     }
 
@@ -1156,14 +1212,14 @@ mod tests {
             scalar_at(&parsed, "/model/fallback").as_deref(),
             Some("keep-me")
         );
-        assert!(updated.contains("provider: custom:antigravity-manager # selected provider"));
+        assert!(updated.contains("provider: custom:agy-acp # selected provider"));
         assert!(updated.contains("default: gemini-2.5-pro # selected model"));
     }
 
     #[test]
     fn deactivation_restores_previous_provider() {
         let backup = "model:\n  provider: openai-codex # original provider\n  default: gpt-5-codex # original model\n";
-        let current = "model:\n  provider: custom:antigravity-manager # original provider\n  default: gemini-3.8-flash-high # original model\n  fallback: keep-me\n";
+        let current = "model:\n  provider: custom:agy-acp # original provider\n  default: gemini-3.8-flash-high # original model\n  fallback: keep-me\n";
         let updated = apply_sync_losslessly(
             current,
             "http://127.0.0.1:8045/v1",
@@ -1189,7 +1245,8 @@ mod tests {
 
     #[test]
     fn deactivation_without_safe_backup_removes_only_managed_selection() {
-        let current = "model:\n  provider: custom:antigravity-manager\n  default: managed-model\n  fallback: keep-me\n";
+        let current =
+            "model:\n  provider: custom:agy-acp\n  default: managed-model\n  fallback: keep-me\n";
         let updated = apply_sync_losslessly(
             current,
             "http://127.0.0.1:8045/v1",
@@ -1213,7 +1270,8 @@ mod tests {
     #[test]
     fn deactivation_restores_model_with_implicit_provider() {
         let backup = "model:\n  default: original-model\n";
-        let current = "model:\n  provider: custom:antigravity-manager\n  default: managed-model\n  fallback: keep-me\n";
+        let current =
+            "model:\n  provider: custom:agy-acp\n  default: managed-model\n  fallback: keep-me\n";
         let mut parsed = doc(current);
         deactivate(&mut parsed, Some(&doc(backup))).unwrap();
         assert!(scalar_at(&parsed, "/model/provider").is_none());
@@ -1226,7 +1284,7 @@ mod tests {
             Some("keep-me")
         );
         let restored = doc(&apply_restore_losslessly(
-            "model:\n  provider: custom:antigravity-manager\n  default: managed-model\n",
+            "model:\n  provider: custom:agy-acp\n  default: managed-model\n",
             backup,
         )
         .unwrap());
@@ -1241,7 +1299,7 @@ mod tests {
     fn first_sync_backup_preserves_empty_baseline() {
         let directory = std::env::temp_dir().join(format!("hermes-test-{}", uuid::Uuid::new_v4()));
         let path = directory.join(HERMES_CONFIG_FILE);
-        let backup = directory.join(format!("{HERMES_CONFIG_FILE}{BACKUP_SUFFIX}"));
+        let backup = directory.join(format!("{HERMES_CONFIG_FILE}.agy-acp.bak"));
         create_backup(&path).unwrap();
         assert_eq!(fs::read_to_string(&backup).unwrap(), EMPTY_CONFIG);
         let current = apply_sync_losslessly(
@@ -1267,7 +1325,7 @@ mod tests {
 
     #[test]
     fn clear_preserves_unrelated_bytes() {
-        let source = "# top\nproviders:\n  antigravity-manager:\n    api: http://local/v1\n  other: {api: https://example.test/v1} # keep\ndisplay:\n  theme: custom # keep comment\n";
+        let source = "# top\nproviders:\n  agy-acp:\n    api: http://local/v1\n  other: {api: https://example.test/v1} # keep\ndisplay:\n  theme: custom # keep comment\n";
         let (updated, changed) = apply_clear_losslessly(source, None).unwrap();
         assert!(changed);
         assert_eq!(
@@ -1279,7 +1337,7 @@ mod tests {
     #[test]
     fn clear_automatically_deactivates_managed_provider_with_backup() {
         let backup = "model:\n  provider: openrouter\n  default: anthropic/claude-3.5-sonnet\nproviders:\n  openrouter:\n    api_key: test\n";
-        let source = "model:\n  provider: custom:antigravity-manager\n  default: gemini-2.5-flash\nproviders:\n  antigravity-manager:\n    name: Antigravity Manager\n  openrouter:\n    api_key: test\n";
+        let source = "model:\n  provider: custom:agy-acp\n  default: gemini-2.5-flash\nproviders:\n  agy-acp:\n    name: Agy ACP\n  openrouter:\n    api_key: test\n";
         let (updated, changed) = apply_clear_losslessly(source, Some(backup)).unwrap();
         assert!(changed);
         let parsed = doc(&updated);
@@ -1291,13 +1349,13 @@ mod tests {
             scalar_at(&parsed, "/model/default").as_deref(),
             Some("anthropic/claude-3.5-sonnet")
         );
-        assert!(resolve_optional(&parsed, "/providers/antigravity-manager").is_none());
+        assert!(resolve_optional(&parsed, "/providers/agy-acp").is_none());
         assert!(resolve_optional(&parsed, "/providers/openrouter").is_some());
     }
 
     #[test]
     fn clear_automatically_deactivates_managed_provider_without_backup() {
-        let source = "model:\n  provider: custom:antigravity-manager\n  default: gemini-2.5-flash\nproviders:\n  antigravity-manager:\n    name: Antigravity Manager\n";
+        let source = "model:\n  provider: custom:agy-acp\n  default: gemini-2.5-flash\nproviders:\n  agy-acp:\n    name: Agy ACP\n";
         let (updated, changed) = apply_clear_losslessly(source, None).unwrap();
         assert!(changed);
         let parsed = doc(&updated);
@@ -1307,7 +1365,7 @@ mod tests {
 
     #[test]
     fn clear_deactivates_managed_provider_retaining_other_model_fields_when_no_backup() {
-        let source = "model:\n  provider: custom:antigravity-manager\n  default: gemini-2.5-flash\n  temperature: 0.7\nproviders:\n  antigravity-manager:\n    name: Antigravity Manager\n";
+        let source = "model:\n  provider: custom:agy-acp\n  default: gemini-2.5-flash\n  temperature: 0.7\nproviders:\n  agy-acp:\n    name: Agy ACP\n";
         let (updated, changed) = apply_clear_losslessly(source, None).unwrap();
         assert!(changed);
         let parsed = doc(&updated);
@@ -1322,12 +1380,12 @@ mod tests {
 
     #[test]
     fn restore_preserves_unrelated_current_changes() {
-        let backup = "providers:\n  antigravity-manager:\n    # original provider comment\n    api: https://old.example/v1\n    custom: keep-original\nmodel:\n  provider: openrouter\n  default: old-model\n";
-        let current = "providers:\n  antigravity-manager:\n    # original provider comment\n    api: http://127.0.0.1:8045/v1\n    api_key: sk-test\n  other:\n    api: https://new.example/v1 # changed later\n  added-later:\n    api: https://added.example/v1\nmodel:\n  provider: custom:antigravity-manager\n  default: gemini-2.5-pro\n  fallback: keep-me\ndisplay:\n  theme: custom-theme\n";
+        let backup = "providers:\n  agy-acp:\n    # original provider comment\n    api: https://old.example/v1\n    custom: keep-original\nmodel:\n  provider: openrouter\n  default: old-model\n";
+        let current = "providers:\n  agy-acp:\n    # original provider comment\n    api: http://127.0.0.1:8045/v1\n    api_key: sk-test\n  other:\n    api: https://new.example/v1 # changed later\n  added-later:\n    api: https://added.example/v1\nmodel:\n  provider: custom:agy-acp\n  default: gemini-2.5-pro\n  fallback: keep-me\ndisplay:\n  theme: custom-theme\n";
         let restored = apply_restore_losslessly(current, backup).unwrap();
         let parsed = doc(&restored);
         assert_eq!(
-            scalar_at(&parsed, "/providers/antigravity-manager/api").as_deref(),
+            scalar_at(&parsed, "/providers/agy-acp/api").as_deref(),
             Some("https://old.example/v1")
         );
         assert_eq!(
@@ -1351,7 +1409,7 @@ mod tests {
 
     #[test]
     fn redaction_preserves_comments_and_formatting() {
-        let source = "# credentials\nproviders:\n  antigravity-manager:\n    api_key: 'secret-value' # never expose\n    max_tokens: 4096\ngateway: {telegram_bot_token: bot-secret, enabled: true} # flow\n";
+        let source = "# credentials\nproviders:\n  agy-acp:\n    api_key: 'secret-value' # never expose\n    max_tokens: 4096\ngateway: {telegram_bot_token: bot-secret, enabled: true} # flow\n";
         let redacted = redact_sensitive_source(source).unwrap();
         assert!(redacted.contains("api_key: '[REDACTED]' # never expose"));
         assert!(redacted.contains("max_tokens: 4096"));
@@ -1376,7 +1434,7 @@ mod tests {
         )
         .unwrap();
         assert!(!updated.replace("\r\n", "").contains('\n'), "{updated:?}");
-        assert!(updated.contains("\r\n  antigravity-manager:\r\n"));
+        assert!(updated.contains("\r\n  agy-acp:\r\n"));
     }
 
     #[test]
@@ -1394,7 +1452,7 @@ mod tests {
         .unwrap();
         let parsed = doc(&updated);
         assert_eq!(
-            scalar_at(&parsed, "/providers/antigravity-manager/api").as_deref(),
+            scalar_at(&parsed, "/providers/agy-acp/api").as_deref(),
             Some("http://127.0.0.1:8045/v1")
         );
         assert_eq!(

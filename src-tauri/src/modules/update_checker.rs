@@ -245,7 +245,7 @@ struct UpdaterJson {
 
 async fn create_client() -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
-        .user_agent("Antigravity-Manager")
+        .user_agent("agy-acp")
         .timeout(std::time::Duration::from_secs(10));
 
     // Load config to check for upstream proxy
@@ -822,9 +822,8 @@ pub fn resolve_native_update_target(
 }
 
 /// Check if enough time has passed since last check
-/// Pure decision helper for automatic update checks with explicit silent-mode flag.
-pub fn should_check_for_updates_with_silent(settings: &UpdateSettings, silent_mode: bool) -> bool {
-    if silent_mode || !settings.auto_check {
+pub fn should_check_for_updates(settings: &UpdateSettings) -> bool {
+    if !settings.auto_check {
         return false;
     }
 
@@ -842,13 +841,9 @@ pub fn should_check_for_updates_with_silent(settings: &UpdateSettings, silent_mo
     elapsed_hours >= interval
 }
 
-pub fn should_check_for_updates(settings: &UpdateSettings) -> bool {
-    should_check_for_updates_with_silent(settings, crate::modules::config::is_silent_mode_enabled())
-}
-
 /// Load update settings from config file
 pub fn load_update_settings() -> Result<UpdateSettings, String> {
-    let data_dir = crate::modules::account::get_data_dir()
+    let data_dir = crate::modules::data_dir::get_data_dir()
         .map_err(|e| format!("Failed to get data dir: {}", e))?;
     let settings_path = data_dir.join("update_settings.json");
 
@@ -864,7 +859,7 @@ pub fn load_update_settings() -> Result<UpdateSettings, String> {
 
 /// Save update settings to config file
 pub fn save_update_settings(settings: &UpdateSettings) -> Result<(), String> {
-    let data_dir = crate::modules::account::get_data_dir()
+    let data_dir = crate::modules::data_dir::get_data_dir()
         .map_err(|e| format!("Failed to get data dir: {}", e))?;
     let settings_path = data_dir.join("update_settings.json");
 
@@ -908,8 +903,8 @@ pub fn is_homebrew_installed() -> bool {
     #[cfg(target_os = "macos")]
     {
         let caskroom_paths = [
-            "/opt/homebrew/Caskroom/antigravity-tools",
-            "/usr/local/Caskroom/antigravity-tools",
+            "/opt/homebrew/Caskroom/agy-acp",
+            "/usr/local/Caskroom/agy-acp",
         ];
 
         for path in &caskroom_paths {
@@ -950,7 +945,7 @@ pub fn can_use_brew_upgrade(channel: UpdateChannel) -> bool {
     channel != UpdateChannel::Beta
 }
 
-/// Execute `brew upgrade --cask antigravity-tools` with timeout (macOS only)
+/// Execute `brew upgrade --cask agy-acp` with timeout (macOS only)
 #[cfg(not(target_os = "macos"))]
 pub async fn brew_upgrade_cask() -> Result<String, String> {
     Err("brew_not_supported".to_string())
@@ -966,7 +961,7 @@ pub async fn brew_upgrade_cask() -> Result<String, String> {
         return Err("brew_beta_not_supported".to_string());
     }
 
-    logger::log_info("Starting Homebrew Cask upgrade for antigravity-tools...");
+    logger::log_info("Starting Homebrew Cask upgrade for agy-acp...");
 
     // Find brew binary
     let brew_path = if std::path::Path::new("/opt/homebrew/bin/brew").exists() {
@@ -981,7 +976,7 @@ pub async fn brew_upgrade_cask() -> Result<String, String> {
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(180),
         tokio::process::Command::new(brew_path)
-            .args(["upgrade", "--cask", "antigravity-tools"])
+            .args(["upgrade", "--cask", "agy-acp"])
             .output(),
     )
     .await;
@@ -1083,17 +1078,16 @@ mod tests {
     #[test]
     fn test_should_check_for_updates() {
         let mut settings = UpdateSettings::default();
-        assert!(should_check_for_updates_with_silent(&settings, false));
-        assert!(!should_check_for_updates_with_silent(&settings, true));
+        assert!(should_check_for_updates(&settings));
 
         settings.last_check_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        assert!(!should_check_for_updates_with_silent(&settings, false));
+        assert!(!should_check_for_updates(&settings));
 
         settings.auto_check = false;
-        assert!(!should_check_for_updates_with_silent(&settings, false));
+        assert!(!should_check_for_updates(&settings));
     }
 
     #[test]

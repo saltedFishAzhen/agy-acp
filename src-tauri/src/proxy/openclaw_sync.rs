@@ -1,3 +1,6 @@
+use crate::proxy::client_names::{
+    adopt_legacy_keys, backup_path, renamed_reference, DISPLAY_NAME, PROVIDER_ID,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{env, fs, path::PathBuf, time::Duration};
@@ -9,8 +12,6 @@ const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 const OPENCLAW_DIR: &str = ".openclaw";
 const OPENCLAW_CONFIG_FILE: &str = "openclaw.json";
-const BACKUP_SUFFIX: &str = ".antigravity-manager.bak";
-const PROVIDER_ID: &str = "antigravity-manager";
 
 static OPENCLAW_CONFIG_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -52,13 +53,7 @@ fn get_config_path() -> Option<PathBuf> {
 }
 
 fn get_backup_path() -> Option<PathBuf> {
-    get_config_path().map(|path| {
-        path.with_file_name(format!(
-            "{}{}",
-            path.file_name().unwrap_or_default().to_string_lossy(),
-            BACKUP_SUFFIX
-        ))
-    })
+    get_config_path().map(|path| backup_path(&path))
 }
 
 fn normalize_base_url(input: &str) -> String {
@@ -225,11 +220,38 @@ pub async fn check_openclaw_installed() -> (bool, Option<String>, Option<String>
     }
 }
 
+/// 接管改名前写入的条目，后续读取、同步、清理都只需认识当前名称。
+fn adopt_legacy_names(config: &mut Value) {
+    for pointer in ["/models/providers", "/agents/defaults/models"] {
+        if let Some(map) = config.pointer_mut(pointer).and_then(Value::as_object_mut) {
+            adopt_legacy_keys(map);
+        }
+    }
+    let rename = |value: &mut Value| {
+        if let Some(name) = value.as_str().and_then(renamed_reference) {
+            *value = json!(name);
+        }
+    };
+    if let Some(primary) = config.pointer_mut("/agents/defaults/model/primary") {
+        rename(primary);
+    }
+    if let Some(allow) = config
+        .pointer_mut("/agents/defaults/modelPolicy/allow")
+        .and_then(Value::as_array_mut)
+    {
+        allow.iter_mut().for_each(rename);
+    }
+}
+
 fn read_openclaw_config(path: &PathBuf) -> Result<Value, String> {
     match fs::read_to_string(path) {
         Ok(content) if content.trim().is_empty() => Ok(json!({})),
-        Ok(content) => serde_json::from_str(&content)
-            .map_err(|e| format!("Failed to parse openclaw.json: {e}")),
+        Ok(content) => {
+            let mut config = serde_json::from_str(&content)
+                .map_err(|e| format!("Failed to parse openclaw.json: {e}"))?;
+            adopt_legacy_names(&mut config);
+            Ok(config)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
         Err(e) => Err(format!("Failed to read openclaw.json: {e}")),
     }
@@ -284,11 +306,7 @@ fn atomically_write_config(path: &PathBuf, config: &Value) -> Result<(), String>
 }
 
 fn create_backup(path: &PathBuf) -> Result<(), String> {
-    let backup = path.with_file_name(format!(
-        "{}{}",
-        path.file_name().unwrap_or_default().to_string_lossy(),
-        BACKUP_SUFFIX
-    ));
+    let backup = backup_path(path);
     if !backup.exists() {
         let current = read_openclaw_config(path)?;
         atomically_write_config(&backup, &current)?;
@@ -429,7 +447,7 @@ pub fn sync_openclaw_provider(
                 resolve_model_specs(m);
             json!({
                 "id": m,
-                "name": format!("{m} (Antigravity)"),
+                "name": format!("{m} ({DISPLAY_NAME})"),
                 "contextWindow": context_window,
                 "maxTokens": max_tokens,
                 "reasoning": is_reasoning,
@@ -438,7 +456,7 @@ pub fn sync_openclaw_provider(
         })
         .collect();
 
-    // 2. 写入 models.providers.antigravity-manager
+    // 2. 写入 models.providers.agy-acp
     let provider_entry = json!({
         "baseUrl": normalized_url,
         "apiKey": api_key.trim(),
@@ -471,7 +489,7 @@ pub fn sync_openclaw_provider(
             config["agents"]["defaults"]["models"] = json!({});
         }
         if let Some(map) = config["agents"]["defaults"]["models"].as_object_mut() {
-            // 清理旧的 antigravity-manager 记录
+            // 清理旧的 agy-acp 记录
             let keys_to_remove: Vec<String> = map
                 .keys()
                 .filter(|k| k.starts_with(&format!("{PROVIDER_ID}/")))
@@ -548,7 +566,7 @@ pub fn clear_openclaw_config() -> Result<(), String> {
     let mut config = read_openclaw_config(&path)?;
     create_backup(&path)?;
 
-    // 1. 移除 models.providers.antigravity-manager
+    // 1. 移除 models.providers.agy-acp
     if let Some(providers) = config
         .get_mut("models")
         .and_then(|m| m.get_mut("providers"))
@@ -557,7 +575,7 @@ pub fn clear_openclaw_config() -> Result<(), String> {
         providers.remove(PROVIDER_ID);
     }
 
-    // 2. 清理 agents.defaults.models 里面的 antigravity-manager/*
+    // 2. 清理 agents.defaults.models 里面的 agy-acp/*
     if let Some(agent_models) = config
         .get_mut("agents")
         .and_then(|a| a.get_mut("defaults"))
@@ -588,7 +606,7 @@ pub fn clear_openclaw_config() -> Result<(), String> {
         });
     }
 
-    // 4. 若主模型指向 antigravity-manager，则清理
+    // 4. 若主模型指向 agy-acp，则清理
     if let Some(primary) = config
         .get("agents")
         .and_then(|a| a.get("defaults"))
@@ -806,5 +824,34 @@ mod tests {
         assert_eq!(cw_claude_37, 256000);
         assert_eq!(max_claude_37, 65536);
         assert!(r_claude_37);
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+
+    #[test]
+    fn entries_written_before_the_rename_are_adopted() {
+        let mut config = json!({
+            "models": {"providers": {"antigravity-manager": {"baseUrl": "u"}, "openai": {}}},
+            "agents": {"defaults": {
+                "models": {"antigravity-manager/gemini": {}, "openai/gpt": {}},
+                "model": {"primary": "antigravity-manager/gemini"},
+                "modelPolicy": {"allow": ["antigravity-manager/*", "openai/*"]}
+            }}
+        });
+        adopt_legacy_names(&mut config);
+        assert_eq!(
+            config,
+            json!({
+                "models": {"providers": {"agy-acp": {"baseUrl": "u"}, "openai": {}}},
+                "agents": {"defaults": {
+                    "models": {"agy-acp/gemini": {}, "openai/gpt": {}},
+                    "model": {"primary": "agy-acp/gemini"},
+                    "modelPolicy": {"allow": ["agy-acp/*", "openai/*"]}
+                }}
+            })
+        );
     }
 }

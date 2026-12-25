@@ -18,12 +18,11 @@ interface OpenCodeSyncModalProps {
     proxyUrl: string;
     apiKey: string;
     getFormattedProxyUrl: (app: 'Claude' | 'Codex' | 'Gemini' | 'OpenCode' | 'Droid') => string;
-    syncAccounts: boolean;
     onClose: () => void;
     onSyncDone: () => void;
 }
 
-export function OpenCodeSyncModal({ proxyUrl, apiKey, getFormattedProxyUrl, syncAccounts, onClose, onSyncDone }: OpenCodeSyncModalProps) {
+export function OpenCodeSyncModal({ proxyUrl, apiKey, getFormattedProxyUrl, onClose, onSyncDone }: OpenCodeSyncModalProps) {
     const { t } = useTranslation();
     const { models: antigravityModels, canonicalFamilies } = useProxyModels();
     const [selectedModels, setSelectedModels] = useState<Set<string>>(new Set());
@@ -76,9 +75,9 @@ export function OpenCodeSyncModal({ proxyUrl, apiKey, getFormattedProxyUrl, sync
                     existingModelIds.add(canonicalId);
                 };
 
-                // Priority 1: Read from antigravity-manager provider
-                if (parsed.provider?.['antigravity-manager']?.models) {
-                    for (const k of Object.keys(parsed.provider['antigravity-manager'].models)) {
+                // Priority 1: Read from agy-acp provider
+                if (parsed.provider?.['agy-acp']?.models) {
+                    for (const k of Object.keys(parsed.provider['agy-acp'].models)) {
                         addModelId(k);
                     }
                 }
@@ -102,9 +101,9 @@ export function OpenCodeSyncModal({ proxyUrl, apiKey, getFormattedProxyUrl, sync
                 const hasAuth = plugins.some((p: string) => p.includes('opencode-antigravity-auth'));
                 setHasAuthPlugin(hasAuth);
 
-                // Try to extract existing baseURL from antigravity-manager provider
-                if (parsed.provider?.['antigravity-manager']?.options?.baseURL) {
-                    setCustomBaseUrl(parsed.provider['antigravity-manager'].options.baseURL);
+                // Try to extract existing baseURL from agy-acp provider
+                if (parsed.provider?.['agy-acp']?.options?.baseURL) {
+                    setCustomBaseUrl(parsed.provider['agy-acp'].options.baseURL);
                 }
 
                 setSelectedModels(existingModelIds);
@@ -162,7 +161,6 @@ export function OpenCodeSyncModal({ proxyUrl, apiKey, getFormattedProxyUrl, sync
             await invoke('execute_opencode_sync', {
                 proxyUrl: effectiveProxyUrl,
                 apiKey,
-                syncAccounts,
                 models
             });
             showToast(t('proxy.opencode_sync.toast.sync_success', { defaultValue: 'OpenCode 同步成功' }), 'success');
@@ -217,7 +215,7 @@ export function OpenCodeSyncModal({ proxyUrl, apiKey, getFormattedProxyUrl, sync
                                 type="text"
                                 value={customBaseUrl}
                                 onChange={(e) => setCustomBaseUrl(e.target.value)}
-                                placeholder="e.g. http://antigravity-manager:8045/v1"
+                                placeholder="e.g. http://agy-acp:8045/v1"
                                 className="w-full px-3 py-1.5 text-xs bg-white dark:bg-base-100 border border-gray-200 dark:border-base-300 rounded-lg focus:ring-1 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all"
                             />
                             {customBaseUrl !== proxyUrl && (
@@ -281,7 +279,7 @@ export function OpenCodeSyncModal({ proxyUrl, apiKey, getFormattedProxyUrl, sync
                     <div className="px-5 py-2 shrink-0 bg-amber-50 dark:bg-amber-900/20 border-y border-amber-100 dark:border-amber-900/30">
                         <p className="text-[10px] text-amber-700 dark:text-amber-400 leading-relaxed">
                             {t('proxy.config.opencode_sync.auth_plugin_warning', {
-                                defaultValue: 'Sync chỉ tạo provider antigravity-manager và không ghi đè google provider/plugin.'
+                                defaultValue: 'Sync chỉ tạo provider agy-acp và không ghi đè google provider/plugin.'
                             })}
                         </p>
                     </div>

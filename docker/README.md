@@ -1,6 +1,6 @@
-# 🐋 Antigravity Manager 原生 Docker 部署手冊
+# 🐋 Agy ACP 原生 Docker 部署手冊
 
-本目錄包含 Antigravity Manager 的原生 Headless Docker 部署方案。該方案支持完整的 Web 管理界面、API 反代以及數據持久化，無需複雜的 VNC 或桌面環境。
+本目錄包含 Agy ACP 的原生 Headless Docker 部署方案。該方案支持完整的 Web 管理界面、API 反代以及數據持久化，無需複雜的 VNC 或桌面環境。
 
 ## 🆕 本版本部署方案（本地前端構建復用）
 適用於「前端近期不改、後端經常調整」的場景。思路是先在本地生成 `dist/`，Docker 只編譯後端並直接拷貝 `dist/`，大幅縮短構建時間並降低前端構建風險。
@@ -43,20 +43,39 @@ docker compose -f docker/docker-compose.yml -f docker/docker-compose.localdist.y
 > *   **API Key**：通過 `-e API_KEY=xxx` 設置，用於所有 AI 協議的 API 調用鑒權。
 > *   **Web 管理密碼**：通過 `-e WEB_PASSWORD=xxx` 設置，僅用於 Web UI 登錄。
 > *   **默認行為**：若未設置 `WEB_PASSWORD`，系統會自動回退使用 `API_KEY` 作為登錄密碼。若兩者皆未設置，則生成隨機 Key。
-> *   **查看方式**：執行 `docker logs antigravity-manager` 尋找 `Current API Key` 或 `Web UI Password`，或執行 `grep -E '"api_key"|"admin_password"' ~/.antigravity_tools/gui_config.json` 查看。
+> *   **查看方式**：執行 `docker logs agy-acp` 尋找 `Current API Key` 或 `Web UI Password`，或執行 `grep -E '"api_key"|"admin_password"' ~/.agy_acp/gui_config.json` 查看。
 
 ```bash
 # 啟動容器 (請替换 your-secret-key 為強密鑰)
 docker run -d \
-  --name antigravity-manager \
+  --name agy-acp \
   --init \
   -p 8045:8045 \
   -e API_KEY=your-api-key \
   -e WEB_PASSWORD=your-login-password \
   -e ABV_MAX_BODY_SIZE=104857600 \
-  -v ~/.antigravity_tools:/root/.antigravity_tools \
+  -v ~/.agy_acp:/root/.agy_acp \
   ghcr.io/saltedfishazhen/agy-acp:latest
 ```
+
+### 1.1 首次登錄 ACP 上游並調用 API
+
+網關的唯一上游是官方 `agy acp` 子進程（鏡像已內置 `agy` CLI）。容器啟動後，必須先在容器內完成一次 Google 登錄，再開始調用 API：
+
+```bash
+# 1. 在運行中的容器內執行登錄命令（使用默認持久化目錄）
+docker exec -it agy-acp \
+  agy acp --login --gemini-dir /root/.agy_acp/acp/gemini
+
+# 2. 在你本機瀏覽器打開終端打印的鏈接完成授權，把授權碼（或落地頁完整 URL）粘回終端回車。
+# 3. 重啟容器使 agy 子進程讀取新憑證：
+docker restart agy-acp
+
+# 4. 用 API（請求頭帶 API_KEY）：
+curl http://127.0.0.1:8045/v1/models -H "Authorization: Bearer your-api-key"
+```
+
+> 無界面 Linux 主機 / 容器環境建議確保 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 生效（專用 ACP Compose 配置已默認開啟），讓憑證寫入持久卷而非臨時密鑰環。也可以在啟動前先用 `docker run --rm -it --entrypoint agy -v ~/.agy_acp:/root/.agy_acp ghcr.io/saltedfishazhen/agy-acp:latest acp --login --gemini-dir /root/.agy_acp/acp/gemini` 完成登錄再正式啟動容器。
 
 > [!TIP]
 > **提示**：鏡像 ENTRYPOINT 已內置 `tini`；`docker run --init` 與 compose 的 `init: true` 屬於額外保險，可同時保留，不會衝突。
@@ -93,20 +112,20 @@ docker compose up -d
 
 **Windows PowerShell（推薦）**
 ```powershell
-# 一鍵構建二改版鏡像（標籤 antigravity-manager:local + 版本-fix）
+# 一鍵構建二改版鏡像（標籤 agy-acp:local + 版本-fix）
 .\docker\build.ps1
 
 # 国内網絡加速
 .\docker\build.ps1 -UseMirror
 
 # 構建並推送到你自己的倉庫
-.\docker\build.ps1 -UseMirror -Push -Registry "yourname/antigravity-manager"
+.\docker\build.ps1 -UseMirror -Push -Registry "yourname/agy-acp"
 ```
 
 **手動 docker build**
 ```bash
 # 默認構建最新標籤
-docker build -t antigravity-manager:local -f docker/Dockerfile .
+docker build -t agy-acp:local -f docker/Dockerfile .
 
 # 二改版 Compose 啟動（Windows 可用端口映射，不用 host 網絡）
 docker compose -f docker/docker-compose.yml -f docker/docker-compose.fork.yml up -d --build
@@ -122,7 +141,7 @@ docker compose -f docker/docker-compose.yml -f docker/docker-compose.fork.yml up
 示例：
 ```bash
 # 強制使用国内镜像加速構建
-docker build --build-arg USE_MIRROR=true -t antigravity-manager:latest -f docker/Dockerfile .
+docker build --build-arg USE_MIRROR=true -t agy-acp:latest -f docker/Dockerfile .
 ```
 
 ## ⚙️ 環境變量配置
@@ -135,7 +154,8 @@ docker build --build-arg USE_MIRROR=true -t antigravity-manager:latest -f docker
 | `ABV_MAX_BODY_SIZE` | `104857600` | **[性能]** 最大請求體限制 (Byte)。默認 100MB，用於解決大圖傳輸 413 錯誤 |
 | `LOG_LEVEL` | `info` | 日志等級 (debug, info, warn, error) |
 | `ABV_DIST_PATH` | `/app/dist` | 前端靜態資源託管路徑 (Dockerfile 已內置) |
-| `ABV_PUBLIC_URL` | - | 用於遠程 OAuth 回調的公網 URL (可選) |
+| `ABV_AGY_PATH` | `agy` | agy 可執行文件路徑（默認從 `PATH` 查找） |
+| `ABV_ACP_GEMINI_DIR` | `/root/.agy_acp/acp/gemini` | agy 獨立配置/憑證目錄；登錄時的 `--gemini-dir` 必須與此完全一致 |
 | `ABV_LOCAL_USAGE_HOME` | 未設定 | 啟用 Web 本地歷史用量；設為容器內專用歷史目錄的絕對路徑 |
 | `ABV_LOCAL_USAGE_GEMINI_HOME` | 同上 | 可另設 Gemini CLI 歷史根目錄的絕對路徑；僅在主目錄已明確設定時生效 |
 
@@ -152,7 +172,7 @@ docker compose -f docker-compose.yml -f docker-compose.local-usage.example.yml u
 登入管理介面後，在 **Token 統計 → 本地記錄用量** 查看。`GET /api/stats/token/local` 使用原有的嚴格管理鑑權；可傳 `startTsMs`、`endTsMs` 兩個包含邊界的 Unix 毫秒時間戳，不能透過請求指定目錄。每日分組使用執行掃描的主機（容器）時區。本地歷史不影響網關流量、費用、帳單或配額。要停用，移除此 Compose override（或取消設定 `ABV_LOCAL_USAGE_HOME`）並重建容器。
 
 ## 📂 數據持久化
-請務必將宿主機目錄掛載至容器內的 `/root/.antigravity_tools`，否則賬號和配置在容器重啟後會丟失。
+請務必將宿主機目錄掛載至容器內的 `/root/.agy_acp`，否則 agy 登錄憑證與網關配置在容器重啟後會丟失。
 
 ## 🌐 訪問位址
 *   **管理界面**: [http://localhost:8045](http://localhost:8045)
@@ -160,9 +180,9 @@ docker compose -f docker-compose.yml -f docker-compose.local-usage.example.yml u
 
 ## 🤖 ACP 上游模式（agy acp，單賬號）
 
-ACP 模式啟動官方 `agy acp` 子進程作為上游，一個容器實例只使用一個在 agy 中登錄的 Google 賬號，不使用賬號池輪換、後台額度刷新或定時預熱；原有 OAuth 模式與默認配置不變。
+ACP 是網關唯一上游：網關啟動官方 `agy acp` 子進程執行請求，一個容器實例只使用一個在 agy 中登錄的 Google 賬號，不做賬號池輪換或後台額度刷新，也沒有上游切換開關。
 
-鏡像由 GitHub CI（`.github/workflows/docker.yml`，名稱 **Docker Image**）原生構建（amd64 / arm64，不用 QEMU），每個架構先本地冒煙測試（`agy --version` 為 1.6.4；`ABV_ACP_ENABLED=1` + 隨機 `API_KEY` 啟動未登錄容器，`/health` 返回 200 且 `/api/proxy/acp/status` 返回 `enabled=true`、`logged_in=false` 及非空 `login_command`）通過後才推送並合併多架構清單。`docker-compose.acp.yml` 的 `image` 默認為 `${ACP_IMAGE:-ghcr.io/saltedfishazhen/agy-acp:latest}`（通用地址為 `ghcr.io/<倉庫所有者小寫>/<倉庫名小寫>`），並保留 `build` 段供自行構建。
+鏡像由 GitHub CI（`.github/workflows/docker.yml`，名稱 **Docker Image**）原生構建（amd64 / arm64，不用 QEMU），每個架構先本地冒煙測試（`agy --version` 為 1.6.4；使用隨機 `API_KEY` 啟動未登錄容器，`/health` 返回 200 且 `/api/proxy/acp/status` 返回 `logged_in=false` 及非空 `login_command`）通過後才推送並合併多架構清單。`docker-compose.acp.yml` 的 `image` 默認為 `${ACP_IMAGE:-ghcr.io/saltedfishazhen/agy-acp:latest}`（通用地址為 `ghcr.io/<倉庫所有者小寫>/<倉庫名小寫>`），並保留 `build` 段供自行構建。
 
 **標籤規則**：
 
@@ -200,7 +220,7 @@ docker compose -f docker/docker-compose.acp.yml pull
 # 首次登錄：用 run 不需要服務已啟動，也不會占用宿主端口映射。
 # 必須加 --entrypoint agy 覆蓋鏡像默認的 tini + 網關 ENTRYPOINT。
 docker compose -f docker/docker-compose.acp.yml run --rm --entrypoint agy \
-  antigravity-manager acp --login --gemini-dir /root/.antigravity_tools/acp/gemini
+  agy-acp acp --login --gemini-dir /root/.agy_acp/acp/gemini
 
 # 在本地電腦瀏覽器打開終端給出的鏈接完成授權，把授權碼（或落地頁完整 URL）粘回終端回車後，再啟動：
 docker compose -f docker/docker-compose.acp.yml up -d
@@ -224,16 +244,16 @@ docker compose -f docker/docker-compose.acp.yml up -d --build
 若容器已經在運行，也可以用 `exec` 登錄（`exec` 不需要 `--entrypoint`）：
 
 ```bash
-docker compose -f docker/docker-compose.acp.yml exec antigravity-manager \
-  agy acp --login --gemini-dir /root/.antigravity_tools/acp/gemini
+docker compose -f docker/docker-compose.acp.yml exec agy-acp \
+  agy acp --login --gemini-dir /root/.agy_acp/acp/gemini
 ```
 
 登錄後可在 Web 管理後台的 **API 反代 → ACP 上游 (agy acp)** 查看狀態徽標，或直接用客戶端調用 `http://127.0.0.1:8045/v1`（請求帶 `API_KEY`）。
 
 ### 2. 數據持久化與憑證位置
 
-- 命名卷 `acp_data` 掛載到容器內 `/root/.antigravity_tools`，Compose 實際創建的卷名為 `<項目名>_acp_data`（默認項目名 `agy-acp`，即 `agy-acp_acp_data`）。
-- `ABV_ACP_GEMINI_DIR` 默認為 `/root/.antigravity_tools/acp/gemini`，就在該卷內。不要把它改到卷外路徑，否則容器重建後會掉登錄。
+- 命名卷 `acp_data` 掛載到容器內 `/root/.agy_acp`，Compose 實際創建的卷名為 `<項目名>_acp_data`（默認項目名 `agy-acp`，即 `agy-acp_acp_data`）。
+- `ABV_ACP_GEMINI_DIR` 默認為 `/root/.agy_acp/acp/gemini`，就在該卷內。不要把它改到卷外路徑，否則容器重建後會掉登錄。
 - Compose 已設置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`，強制 agy 使用 `gemini_dir` 下的文件憑證而不是容器臨時密鑰環，保證 `run` 登錄和網關運行讀寫同一份憑證。
 
 ### 3. 再開第二個實例（另一個賬號）
@@ -245,7 +265,7 @@ docker compose -f docker/docker-compose.acp.yml exec antigravity-manager \
 export API_KEY2='第二個賬號用的強密鑰'
 API_KEY="$API_KEY2" PORT=8046 docker compose -p agy-acp-2 -f docker/docker-compose.acp.yml pull
 API_KEY="$API_KEY2" PORT=8046 docker compose -p agy-acp-2 -f docker/docker-compose.acp.yml run --rm --entrypoint agy \
-  antigravity-manager acp --login --gemini-dir /root/.antigravity_tools/acp/gemini
+  agy-acp acp --login --gemini-dir /root/.agy_acp/acp/gemini
 API_KEY="$API_KEY2" PORT=8046 docker compose -p agy-acp-2 -f docker/docker-compose.acp.yml up -d
 ```
 

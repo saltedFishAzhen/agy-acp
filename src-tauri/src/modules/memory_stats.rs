@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn test_parse_proc_status_memory_linux_sample() {
         let sample = "\
-Name:\tantigravity-too
+Name:\tagy-acp-server
 State:\tS (sleeping)
 Tgid:\t1
 Pid:\t1

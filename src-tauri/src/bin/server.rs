@@ -11,21 +11,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Check for help flags specifically for server first
     if args.iter().any(|a| a == "--help") {
         println!(
-            "Antigravity Headless Server\n\n\
-            Usage:\n  antigravity-server [OPTIONS] [COMMAND]\n\n\
+            "Agy ACP Headless Server\n\n\
+            Usage:\n  agy-acp-server [OPTIONS] [COMMAND]\n\n\
             Options:\n  \
             -p, --port <PORT>        Set listening port (default: 8045)\n  \
             -h, --host <HOST>        Set listening host (e.g. 127.0.0.1 or 0.0.0.0)\n  \
             --no-web, --pure-proxy   Disable Web UI static console (pure proxy mode)\n  \
             --help                   Show help information\n\n\
             Commands:\n  \
-            switch, list, current, import, export, sync  (Run 'antigravity-tools help' for CLI command details)\n"
+            status, login, sync  (Run 'agy-acp-server help' for CLI command details)\n"
         );
         return Ok(());
     }
 
-    // Check for CLI subcommands (switch, list, current, status, etc.)
-    match antigravity_tools_lib::modules::cli_handler::try_handle_cli(&args).await {
+    // Check for CLI subcommands (status, login, sync, etc.)
+    match agy_acp_lib::modules::cli_handler::try_handle_cli(&args).await {
         Ok(true) => return Ok(()),
         Ok(false) => {}
         Err(e) => {
@@ -59,5 +59,5 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    antigravity_tools_lib::run_headless_server(port_override, host_override, disable_web).await
+    agy_acp_lib::run_headless_server(port_override, host_override, disable_web).await
 }

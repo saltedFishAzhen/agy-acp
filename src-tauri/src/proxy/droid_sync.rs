@@ -1,3 +1,4 @@
+use crate::proxy::client_names::backup_path;
 use crate::utils::command::{output_with_timeout, CommandExtWrapper};
 use crate::utils::fs::{replace_file_atomic, write_atomic_restricted};
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,6 @@ const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 const DROID_DIR: &str = ".factory";
 const DROID_CONFIG_FILE: &str = "settings.json";
-const BACKUP_SUFFIX: &str = ".antigravity.bak";
 const AG_ID_PREFIX: &str = "custom:AG-";
 
 static DROID_CONFIG_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -211,7 +211,7 @@ pub fn check_droid_installed() -> (bool, Option<String>) {
     }
 }
 
-/// 统计已有 customModels 中有多少由 Antigravity 添加的（id 以 custom:AG- 开头）
+/// 统计已有 customModels 中有多少由网关添加的（id 以 custom:AG- 开头）
 fn count_synced_models(json: &Value) -> (usize, Option<String>) {
     let mut count = 0;
     let mut first_url = None;
@@ -234,19 +234,8 @@ fn count_synced_models(json: &Value) -> (usize, Option<String>) {
     (count, first_url)
 }
 
-fn backup_path_for(config_path: &Path) -> PathBuf {
-    config_path.with_file_name(format!(
-        "{}{}",
-        config_path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy(),
-        BACKUP_SUFFIX
-    ))
-}
-
 fn get_sync_status_at(config_path: &Path) -> (bool, bool, Option<String>, usize) {
-    let backup_path = backup_path_for(config_path);
+    let backup_path = backup_path(config_path);
     let has_backup = backup_path.exists();
 
     if !config_path.exists() {
@@ -276,7 +265,7 @@ fn create_backup(path: &Path) -> Result<(), String> {
     if !path.exists() {
         return Ok(());
     }
-    let backup_path = backup_path_for(path);
+    let backup_path = backup_path(path);
     if backup_path.exists() {
         return Ok(());
     }
@@ -340,7 +329,7 @@ pub fn sync_droid_config(full_custom_models: Vec<Value>) -> Result<usize, String
 }
 
 fn restore_droid_config_at(config_path: &Path) -> Result<(), String> {
-    let backup_path = backup_path_for(config_path);
+    let backup_path = backup_path(config_path);
     if backup_path.exists() {
         replace_file_atomic(&backup_path, config_path)
             .map_err(|e| format!("Failed to restore config: {}", e))?;
@@ -465,7 +454,7 @@ mod tests {
         let count1 = sync_droid_config_at(&config_path, models_v1).expect("first sync succeeds");
         assert_eq!(count1, 1);
 
-        let backup_path = backup_path_for(&config_path);
+        let backup_path = backup_path(&config_path);
         assert!(backup_path.exists());
         assert_eq!(fs::read_to_string(&backup_path).unwrap(), original_content);
 

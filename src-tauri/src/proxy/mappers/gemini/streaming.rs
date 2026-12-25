@@ -1,13 +1,12 @@
 // Gemini 原生协议的发散适配器
 //
 // 只负责“v1internal SSE 行 → 客户端 Gemini SSE 行”的协议差异：
-// 签名缓存、工具 ID 注入、图片统计、v1internal 解包、`__cloudCodeMeta` 首帧。
+// 签名缓存、工具 ID 注入、v1internal 解包、`__cloudCodeMeta` 首帧。
 // 心跳、首字/状态切换/滑动超时、优雅收尾与首包错误契约全部由
 // `pipeline::stream_lifecycle::run_stream_lifecycle` 统一驱动。
 
 use bytes::Bytes;
 use serde_json::Value;
-use std::sync::Arc;
 
 use crate::proxy::mappers::error_classifier::StreamErrorReport;
 use crate::proxy::pipeline::stream_lifecycle::ProtocolStreamHandler;
@@ -18,12 +17,7 @@ pub struct GeminiStreamHandler {
     session_id: String,
     model_name: String,
     message_count: usize,
-    track_image_success: bool,
-    image_success_manager: Option<Arc<crate::proxy::TokenManager>>,
-    image_success_account: String,
-    image_success_model: String,
     thinking_acc: Option<TurnAccumulator>,
-    saw_image_data: bool,
     saw_finish_reason: bool,
     saw_max_tokens_finish: bool,
     saw_function_call: bool,
@@ -34,29 +28,19 @@ pub struct GeminiStreamHandler {
 }
 
 impl GeminiStreamHandler {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cloud_code_trace_id: Option<String>,
         session_id: String,
         model_name: String,
         message_count: usize,
         causal_anchor: String,
-        track_image_success: bool,
-        image_success_manager: Option<Arc<crate::proxy::TokenManager>>,
-        image_success_account: String,
-        image_success_model: String,
     ) -> Self {
         Self {
             cloud_code_trace_id,
             session_id,
             model_name,
             message_count,
-            track_image_success,
-            image_success_manager,
-            image_success_account,
-            image_success_model,
             thinking_acc: Some(TurnAccumulator::with_anchor(causal_anchor)),
-            saw_image_data: false,
             saw_finish_reason: false,
             saw_max_tokens_finish: false,
             saw_function_call: false,
@@ -118,11 +102,6 @@ impl ProtocolStreamHandler for GeminiStreamHandler {
                 ))];
             }
         };
-
-        if self.track_image_success && crate::proxy::pipeline::response_has_inline_image_data(&json)
-        {
-            self.saw_image_data = true;
-        }
 
         // v1internal 响应可能包一层 "response"
         let inner_ref = json.get("response").unwrap_or(&json);
@@ -243,17 +222,6 @@ impl ProtocolStreamHandler for GeminiStreamHandler {
     }
 
     fn emit_finalize(&mut self) -> Vec<Bytes> {
-        // 图片生成成功统计仅在优雅结束时提交（错误路径不会走到这里）
-        if self.track_image_success && self.saw_image_data {
-            if let Some(mgr) = &self.image_success_manager {
-                mgr.mark_account_success(&self.image_success_account);
-                mgr.clear_persisted_live_limit(
-                    &self.image_success_account,
-                    Some(&self.image_success_model),
-                );
-            }
-        }
-
         // [Fixes #3813] 情形 B 异常收尾：上游输出了正文但未下发任何 finishReason 即遭遇未预期 EOF
         // 必须提供明确的合成终态与 finishMessage 诊断，标明流在正常完成前被提前截断，杜绝下游误判为正常结束
         if self.has_content && !self.saw_finish_reason && self.safety_rejection.is_none() {
@@ -369,10 +337,6 @@ mod tests {
             "gemini-2.5-pro".to_string(),
             0,
             "anchor".to_string(),
-            false,
-            None,
-            "acc@example.com".to_string(),
-            "gemini-2.5-pro".to_string(),
         )
     }
 
@@ -413,10 +377,6 @@ mod tests {
             "gemini-3.8-flash".to_string(),
             1,
             "anchor".to_string(),
-            false,
-            None,
-            "acct".to_string(),
-            "gemini-3.8-flash".to_string(),
         );
         let frame = handler.heartbeat_frame();
         assert!(
@@ -452,10 +412,6 @@ mod tests {
             "gemini-2.5-pro".to_string(),
             1,
             "anchor".to_string(),
-            false,
-            None,
-            "acc@example.com".to_string(),
-            "gemini-2.5-pro".to_string(),
         );
 
         let lifecycle_cfg = crate::proxy::pipeline::StreamLifecycleConfig::new(
@@ -515,10 +471,6 @@ mod tests {
             "gemini-2.5-pro".to_string(),
             1,
             "anchor".to_string(),
-            false,
-            None,
-            "acc@example.com".to_string(),
-            "gemini-2.5-pro".to_string(),
         );
 
         let lifecycle_cfg = crate::proxy::pipeline::StreamLifecycleConfig::new(
@@ -573,10 +525,6 @@ mod tests {
             "gemini-2.5-pro".to_string(),
             1,
             "anchor".to_string(),
-            false,
-            None,
-            "acc@example.com".to_string(),
-            "gemini-2.5-pro".to_string(),
         );
 
         let lifecycle_cfg = crate::proxy::pipeline::StreamLifecycleConfig::new(
@@ -637,10 +585,6 @@ mod tests {
             "gemini-2.5-pro".to_string(),
             1,
             "anchor".to_string(),
-            false,
-            None,
-            "acc@example.com".to_string(),
-            "gemini-2.5-pro".to_string(),
         );
 
         let lifecycle_cfg = crate::proxy::pipeline::StreamLifecycleConfig::new(
@@ -694,10 +638,6 @@ mod tests {
             "gemini-2.5-pro".to_string(),
             1,
             "anchor".to_string(),
-            false,
-            None,
-            "acc@example.com".to_string(),
-            "gemini-2.5-pro".to_string(),
         );
 
         let lifecycle_cfg = crate::proxy::pipeline::StreamLifecycleConfig::new(

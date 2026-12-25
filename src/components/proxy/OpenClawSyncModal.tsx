@@ -183,14 +183,14 @@ export function OpenClawSyncModal({ apiKey, getFormattedProxyUrl, onClose, onSyn
                             </div>
                             <div>
                                 <h3 className="text-sm font-bold text-gray-900 dark:text-base-content flex items-center gap-2">
-                                    {t('proxy.openclaw_sync.modal_title', { defaultValue: '在 OpenClaw 中配置 Antigravity Manager' })}
+                                    {t('proxy.openclaw_sync.modal_title', { defaultValue: '在 OpenClaw 中配置 Agy ACP' })}
                                     {status?.version && (
                                         <span className="text-[10px] px-1.5 py-0.2 rounded bg-red-500/10 text-red-500 border border-red-500/20 font-mono">
                                             v{status.version}
                                         </span>
                                     )}
                                 </h3>
-                                <p className="text-[10px] text-gray-400 mt-0.5">$OPENCLAW_CONFIG_PATH / ~/.openclaw/openclaw.json → models.providers.antigravity-manager</p>
+                                <p className="text-[10px] text-gray-400 mt-0.5">$OPENCLAW_CONFIG_PATH / ~/.openclaw/openclaw.json → models.providers.agy-acp</p>
                             </div>
                         </div>
                         <button type="button" onClick={onClose} aria-label={t('common.close', { defaultValue: 'Close' })} className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-base-300 transition-colors">

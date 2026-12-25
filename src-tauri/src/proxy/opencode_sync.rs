@@ -1,3 +1,6 @@
+use crate::proxy::client_names::{
+    adopt_legacy_keys, backup_path, backup_path_named, DISPLAY_NAME, PROVIDER_ID,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -18,11 +21,7 @@ const OPENCODE_DIR: &str = ".config/opencode";
 const OPENCODE_CONFIG_FILE: &str = "opencode.json";
 const OPENCODE_CONFIG_FILE_JSONC: &str = "opencode.jsonc";
 const ANTIGRAVITY_CONFIG_FILE: &str = "antigravity.json";
-const ANTIGRAVITY_ACCOUNTS_FILE: &str = "antigravity-accounts.json";
-const BACKUP_SUFFIX: &str = ".antigravity-manager.bak";
-const OLD_BACKUP_SUFFIX: &str = ".antigravity.bak";
 
-const ANTIGRAVITY_PROVIDER_ID: &str = "antigravity-manager";
 const APIKEY_FUN_PROVIDER_ID: &str = "apikey-fun";
 const MAX_PROVIDER_ID_LEN: usize = 128;
 const OPENAI_COMPATIBLE_NPM: &str = "@ai-sdk/openai-compatible";
@@ -109,7 +108,7 @@ struct ModelDef {
     variant_type: Option<VariantType>,
 }
 
-/// Build the complete model catalog for antigravity-manager provider
+/// Build the complete model catalog for agy-acp provider
 fn build_model_catalog() -> Vec<ModelDef> {
     let mut catalog = vec![
         // Claude models
@@ -217,59 +216,6 @@ pub struct CanonicalFamilyDto {
     pub match_ids: Vec<String>,
 }
 
-/// Plugin schema v3 account structure
-#[derive(Debug, Serialize, Deserialize, Clone)]
-struct PluginAccount {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    email: Option<String>,
-    #[serde(rename = "refreshToken")]
-    refresh_token: String,
-    #[serde(default, rename = "projectId", skip_serializing_if = "Option::is_none")]
-    project_id: Option<String>,
-    #[serde(rename = "addedAt")]
-    added_at: i64,
-    #[serde(rename = "lastUsed")]
-    last_used: i64,
-    #[serde(
-        rename = "rateLimitResetTimes",
-        skip_serializing_if = "Option::is_none"
-    )]
-    rate_limit_reset_times: Option<HashMap<String, i64>>,
-    // Optional preserved state fields
-    #[serde(rename = "managedProjectId", skip_serializing_if = "Option::is_none")]
-    managed_project_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    enabled: Option<bool>,
-    #[serde(rename = "lastSwitchReason", skip_serializing_if = "Option::is_none")]
-    last_switch_reason: Option<String>,
-    #[serde(rename = "coolingDownUntil", skip_serializing_if = "Option::is_none")]
-    cooling_down_until: Option<i64>,
-    #[serde(rename = "cooldownReason", skip_serializing_if = "Option::is_none")]
-    cooldown_reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    fingerprint: Option<Value>,
-    #[serde(rename = "cachedQuota", skip_serializing_if = "Option::is_none")]
-    cached_quota: Option<Value>,
-    #[serde(
-        rename = "cachedQuotaUpdatedAt",
-        skip_serializing_if = "Option::is_none"
-    )]
-    cached_quota_updated_at: Option<i64>,
-    #[serde(rename = "fingerprintHistory", skip_serializing_if = "Option::is_none")]
-    fingerprint_history: Option<Value>,
-}
-
-/// Plugin schema v3 accounts file structure
-#[derive(Debug, Serialize, Deserialize)]
-struct PluginAccountsFile {
-    version: i32,
-    accounts: Vec<PluginAccount>,
-    #[serde(rename = "activeIndex")]
-    active_index: i32,
-    #[serde(rename = "activeIndexByFamily")]
-    active_index_by_family: HashMap<String, i32>,
-}
-
 fn get_opencode_dir() -> Option<PathBuf> {
     dirs::home_dir().map(|h| h.join(OPENCODE_DIR))
 }
@@ -294,14 +240,10 @@ fn resolve_active_config_file_name(dir: Option<&PathBuf>) -> &'static str {
     OPENCODE_CONFIG_FILE
 }
 
-fn get_config_paths() -> Option<(PathBuf, PathBuf, PathBuf)> {
+fn get_config_paths() -> Option<(PathBuf, PathBuf)> {
     get_opencode_dir().map(|dir| {
         let config_file = resolve_active_config_file_name(Some(&dir));
-        (
-            dir.join(config_file),
-            dir.join(ANTIGRAVITY_CONFIG_FILE),
-            dir.join(ANTIGRAVITY_ACCOUNTS_FILE),
-        )
+        (dir.join(config_file), dir.join(ANTIGRAVITY_CONFIG_FILE))
     })
 }
 
@@ -445,6 +387,15 @@ fn parse_config_file(path: &PathBuf) -> Option<Value> {
 
 /// Parse a JSON/JSONC string: try strict JSON first, then normalize comments and
 /// trailing commas and retry. Used everywhere a user opencode config is read.
+/// 解析用户配置，并接管改名前写入的提供商条目。
+fn parse_config(content: &str) -> Option<Value> {
+    let mut config = parse_jsonc(content)?;
+    if let Some(providers) = config.get_mut("provider").and_then(Value::as_object_mut) {
+        adopt_legacy_keys(providers);
+    }
+    Some(config)
+}
+
 fn parse_jsonc(content: &str) -> Option<Value> {
     serde_json::from_str(content)
         .or_else(|_| {
@@ -917,7 +868,7 @@ fn get_provider_options<'a>(value: &'a Value, provider_name: &str) -> Option<&'a
 pub fn get_sync_status(proxy_url: &str) -> (bool, bool, Option<String>) {
     let _lock = acquire_opencode_config_lock();
 
-    let Some((config_path, _, _)) = get_config_paths() else {
+    let Some((config_path, _)) = get_config_paths() else {
         return (false, false, None);
     };
 
@@ -932,14 +883,8 @@ pub fn get_sync_status(proxy_url: &str) -> (bool, bool, Option<String>) {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(OPENCODE_CONFIG_FILE);
-    let backup_candidates = [
-        format!("{}{}", active_file_name, BACKUP_SUFFIX),
-        format!("{}{}", active_file_name, OLD_BACKUP_SUFFIX),
-        format!("{}{}", OPENCODE_CONFIG_FILE, BACKUP_SUFFIX),
-        format!("{}{}", OPENCODE_CONFIG_FILE, OLD_BACKUP_SUFFIX),
-    ];
-    for name in &backup_candidates {
-        if config_path.with_file_name(name).exists() {
+    for name in [active_file_name, OPENCODE_CONFIG_FILE] {
+        if backup_path_named(&config_path, name).exists() {
             has_backup = true;
             break;
         }
@@ -954,13 +899,13 @@ pub fn get_sync_status(proxy_url: &str) -> (bool, bool, Option<String>) {
         Err(_) => return (false, has_backup, None),
     };
 
-    let json: Value = parse_jsonc(&content).unwrap_or_default();
+    let json: Value = parse_config(&content).unwrap_or_default();
 
     // Normalize proxy URL for comparison
     let normalized_proxy = normalize_opencode_base_url(proxy_url);
 
-    // Only check antigravity-manager provider
-    let ag_opts = get_provider_options(&json, ANTIGRAVITY_PROVIDER_ID);
+    // Only check agy-acp provider
+    let ag_opts = get_provider_options(&json, PROVIDER_ID);
     let ag_url = ag_opts
         .and_then(|o| o.get("baseURL"))
         .and_then(|v| v.as_str());
@@ -987,11 +932,7 @@ fn create_backup(path: &PathBuf) -> Result<(), String> {
         return Ok(());
     }
 
-    let backup_path = path.with_file_name(format!(
-        "{}{}",
-        path.file_name().unwrap_or_default().to_string_lossy(),
-        BACKUP_SUFFIX
-    ));
+    let backup_path = backup_path(path);
 
     if backup_path.exists() {
         return Ok(());
@@ -1480,20 +1421,15 @@ fn merge_catalog_models(provider: &mut Value, model_inputs: Option<&[ModelInput]
 pub fn sync_opencode_config(
     proxy_url: &str,
     api_key: &str,
-    sync_accounts: bool,
     models_to_sync: Option<Vec<ModelInput>>,
 ) -> Result<(), String> {
     let _lock = acquire_opencode_config_lock();
 
-    let Some((config_path, _ag_config_path, ag_accounts_path)) = get_config_paths() else {
+    let Some((config_path, _)) = get_config_paths() else {
         return Err("Failed to get OpenCode config directory".to_string());
     };
 
     sync_manager_provider_to_path(&config_path, proxy_url, api_key, models_to_sync.as_deref())?;
-
-    if sync_accounts {
-        sync_accounts_file(&ag_accounts_path)?;
-    }
 
     Ok(())
 }
@@ -1505,7 +1441,7 @@ fn sync_manager_provider_to_path(
     models_to_sync: Option<&[ModelInput]>,
 ) -> Result<(), String> {
     let mut config = match fs::read_to_string(config_path) {
-        Ok(content) => parse_jsonc(&content)
+        Ok(content) => parse_config(&content)
             .filter(Value::is_object)
             .ok_or_else(|| {
                 "OpenCode config must be a valid JSON/JSONC object; file left unchanged".to_string()
@@ -1557,7 +1493,7 @@ pub fn is_provider_validation_error(message: &str) -> bool {
         "is reserved",
         "already belongs to another API key",
         "OpenCode API key and base URL are required",
-        "is not managed by Antigravity-Manager",
+        "is not managed by Agy ACP",
     ];
     MARKERS.iter().any(|marker| message.contains(marker))
 }
@@ -1572,14 +1508,14 @@ pub fn sync_opencode_openai_provider(
     let provider_id = provider_id.trim();
     validate_provider_id(provider_id)?;
 
-    if provider_id.eq_ignore_ascii_case(ANTIGRAVITY_PROVIDER_ID) {
+    if provider_id.eq_ignore_ascii_case(PROVIDER_ID) {
         return Err(format!(
-            "Provider id '{}' is reserved for Antigravity-Manager internal configuration",
-            ANTIGRAVITY_PROVIDER_ID
+            "Provider id '{}' is reserved for Agy ACP internal configuration",
+            PROVIDER_ID
         ));
     }
 
-    let Some((config_path, _, _)) = get_config_paths() else {
+    let Some((config_path, _)) = get_config_paths() else {
         return Err("Failed to get OpenCode config directory".to_string());
     };
 
@@ -1608,7 +1544,7 @@ fn sync_openai_provider_to_path(
 
     // A read/parse failure must never turn a user's existing config into {}.
     let mut config = match fs::read_to_string(config_path) {
-        Ok(content) => parse_jsonc(&content)
+        Ok(content) => parse_config(&content)
             .filter(Value::is_object)
             .ok_or_else(|| {
                 "OpenCode config must be a valid JSON/JSONC object; file left unchanged".to_string()
@@ -1652,169 +1588,10 @@ fn sync_openai_provider_to_path(
     Ok(())
 }
 
-/// Precondition: the caller must already hold `OPENCODE_CONFIG_MUTEX`
-/// (see `acquire_opencode_config_lock`). This function does not lock itself.
-fn sync_accounts_file(accounts_path: &PathBuf) -> Result<(), String> {
-    create_backup(accounts_path)?;
-
-    // Read existing file for state preservation
-    let existing_content = if accounts_path.exists() {
-        fs::read_to_string(accounts_path).ok()
-    } else {
-        None
-    };
-
-    // Parse existing accounts for state preservation (match by refresh_token first, then email)
-    let mut existing_accounts_by_refresh_token: HashMap<String, PluginAccount> = HashMap::new();
-    let mut existing_accounts_by_email: HashMap<String, PluginAccount> = HashMap::new();
-    let mut existing_active_index: i32 = 0;
-    let mut existing_active_index_by_family: HashMap<String, i32> = HashMap::new();
-
-    if let Some(ref content) = existing_content {
-        if let Ok(existing_json) = serde_json::from_str::<Value>(content) {
-            // Parse existing accounts
-            if let Some(existing_accounts) =
-                existing_json.get("accounts").and_then(|a| a.as_array())
-            {
-                for acc in existing_accounts {
-                    if let Ok(plugin_acc) = serde_json::from_value::<PluginAccount>(acc.clone()) {
-                        // Index by refresh_token (primary key for matching)
-                        existing_accounts_by_refresh_token
-                            .insert(plugin_acc.refresh_token.clone(), plugin_acc.clone());
-                        // Index by email (fallback)
-                        if let Some(email) = &plugin_acc.email {
-                            existing_accounts_by_email.insert(email.clone(), plugin_acc);
-                        }
-                    }
-                }
-            }
-            // Parse existing active indices
-            if let Some(idx) = existing_json.get("activeIndex").and_then(|v| v.as_i64()) {
-                existing_active_index = idx as i32;
-            }
-            if let Some(family_indices) = existing_json
-                .get("activeIndexByFamily")
-                .and_then(|v| v.as_object())
-            {
-                for (key, val) in family_indices {
-                    if let Some(idx) = val.as_i64() {
-                        existing_active_index_by_family.insert(key.clone(), idx as i32);
-                    }
-                }
-            }
-        }
-    }
-
-    let app_accounts = crate::modules::account::list_accounts()
-        .map_err(|e| format!("Failed to list accounts: {}", e))?;
-
-    let mut new_accounts: Vec<PluginAccount> = Vec::new();
-
-    for acc in app_accounts {
-        // Skip disabled accounts (preserve existing logic)
-        if acc.disabled || acc.proxy_disabled {
-            continue;
-        }
-
-        let refresh_token = acc.token.refresh_token.clone();
-        let project_id = acc.token.project_id.clone();
-
-        // Try to find existing account state (match by refresh_token first, then email fallback)
-        let existing = existing_accounts_by_refresh_token
-            .get(&refresh_token)
-            .cloned()
-            .or_else(|| existing_accounts_by_email.get(&acc.email).cloned());
-
-        let plugin_account = if let Some(existing) = existing {
-            // Preserve existing state
-            PluginAccount {
-                email: Some(acc.email),
-                refresh_token,
-                project_id,
-                added_at: existing.added_at,
-                last_used: existing.last_used.max(acc.last_used),
-                rate_limit_reset_times: existing.rate_limit_reset_times,
-                managed_project_id: existing.managed_project_id,
-                enabled: existing.enabled,
-                last_switch_reason: existing.last_switch_reason,
-                cooling_down_until: existing.cooling_down_until,
-                cooldown_reason: existing.cooldown_reason,
-                fingerprint: existing.fingerprint,
-                cached_quota: existing.cached_quota,
-                cached_quota_updated_at: existing.cached_quota_updated_at,
-                fingerprint_history: existing.fingerprint_history,
-            }
-        } else {
-            // New account - use defaults
-            let now = chrono::Utc::now().timestamp_millis();
-            PluginAccount {
-                email: Some(acc.email),
-                refresh_token,
-                project_id,
-                added_at: now,
-                last_used: acc.last_used,
-                rate_limit_reset_times: None,
-                managed_project_id: None,
-                enabled: None,
-                last_switch_reason: None,
-                cooling_down_until: None,
-                cooldown_reason: None,
-                fingerprint: None,
-                cached_quota: None,
-                cached_quota_updated_at: None,
-                fingerprint_history: None,
-            }
-        };
-
-        new_accounts.push(plugin_account);
-    }
-
-    // Clamp activeIndex to valid range
-    let account_count = new_accounts.len() as i32;
-    let clamped_active_index = if account_count > 0 {
-        existing_active_index.clamp(0, account_count - 1)
-    } else {
-        0
-    };
-
-    // Clamp activeIndexByFamily values
-    let mut clamped_active_index_by_family = HashMap::new();
-    for (family, idx) in existing_active_index_by_family {
-        let clamped_idx = if account_count > 0 {
-            idx.clamp(0, account_count - 1)
-        } else {
-            0
-        };
-        clamped_active_index_by_family.insert(family, clamped_idx);
-    }
-
-    // Ensure family indices always exist for plugin v3 behavior.
-    if !clamped_active_index_by_family.contains_key("claude") {
-        clamped_active_index_by_family.insert("claude".to_string(), clamped_active_index);
-    }
-    if !clamped_active_index_by_family.contains_key("gemini") {
-        clamped_active_index_by_family.insert("gemini".to_string(), clamped_active_index);
-    }
-
-    // Build schema v3 output
-    let new_data = PluginAccountsFile {
-        version: 3,
-        accounts: new_accounts,
-        active_index: clamped_active_index,
-        active_index_by_family: clamped_active_index_by_family,
-    };
-
-    let value = serde_json::to_value(&new_data)
-        .map_err(|e| format!("Failed to serialize accounts: {}", e))?;
-    atomically_write_config(accounts_path, &value)?;
-
-    Ok(())
-}
-
 pub fn restore_opencode_config() -> Result<(), String> {
     let _lock = acquire_opencode_config_lock();
 
-    let Some((config_path, _, accounts_path)) = get_config_paths() else {
+    let Some((config_path, _)) = get_config_paths() else {
         return Err("Failed to get OpenCode config directory".to_string());
     };
 
@@ -1830,14 +1607,8 @@ pub fn restore_opencode_config() -> Result<(), String> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(OPENCODE_CONFIG_FILE);
-    let config_candidates: [(&str, &str); 4] = [
-        (active_file_name, BACKUP_SUFFIX),
-        (active_file_name, OLD_BACKUP_SUFFIX),
-        (OPENCODE_CONFIG_FILE, BACKUP_SUFFIX),
-        (OPENCODE_CONFIG_FILE, OLD_BACKUP_SUFFIX),
-    ];
-    for (file_name, suffix) in &config_candidates {
-        let backup_path = config_path.with_file_name(format!("{}{}", file_name, suffix));
+    for file_name in [active_file_name, OPENCODE_CONFIG_FILE] {
+        let backup_path = backup_path_named(&config_path, file_name);
         if backup_path.exists() {
             let target = dir
                 .map(|d| d.join(file_name))
@@ -1846,22 +1617,6 @@ pub fn restore_opencode_config() -> Result<(), String> {
             restored = true;
             break;
         }
-    }
-
-    // Try new backup suffix first, fall back to old suffix for backward compatibility
-    let accounts_backup_new =
-        accounts_path.with_file_name(format!("{}{}", ANTIGRAVITY_ACCOUNTS_FILE, BACKUP_SUFFIX));
-    let accounts_backup_old = accounts_path.with_file_name(format!(
-        "{}{}",
-        ANTIGRAVITY_ACCOUNTS_FILE, OLD_BACKUP_SUFFIX
-    ));
-
-    if accounts_backup_new.exists() {
-        restore_backup_to_target(&accounts_backup_new, &accounts_path, "accounts")?;
-        restored = true;
-    } else if accounts_backup_old.exists() {
-        restore_backup_to_target(&accounts_backup_old, &accounts_path, "accounts")?;
-        restored = true;
     }
 
     if restored {
@@ -1892,10 +1647,10 @@ fn apply_sync_to_config(
     ensure_object(&mut config, "provider");
 
     if let Some(provider) = config.get_mut("provider").and_then(|p| p.as_object_mut()) {
-        ensure_provider_object(provider, ANTIGRAVITY_PROVIDER_ID);
-        if let Some(ag_provider) = provider.get_mut(ANTIGRAVITY_PROVIDER_ID) {
+        ensure_provider_object(provider, PROVIDER_ID);
+        if let Some(ag_provider) = provider.get_mut(PROVIDER_ID) {
             ensure_provider_string_field(ag_provider, "npm", "@ai-sdk/anthropic");
-            ensure_provider_string_field(ag_provider, "name", "Antigravity Manager");
+            ensure_provider_string_field(ag_provider, "name", DISPLAY_NAME);
             merge_provider_options(ag_provider, &normalized_url, api_key);
             migrate_gemini_alias_models(ag_provider);
             merge_catalog_models(ag_provider, models_to_sync);
@@ -1907,7 +1662,7 @@ fn apply_sync_to_config(
 
 /// Replace the provider's model list with the given inputs. The list mirrors the
 /// models actually exposed by the upstream key, so models absent from the input are
-/// dropped (unlike the Antigravity sync which merges). Known catalog ids still get
+/// dropped (unlike the gateway sync which merges). Known catalog ids still get
 /// full catalog metadata, and user-defined fields on surviving models are preserved.
 fn replace_provider_models(provider: &mut Value, model_inputs: Option<&[ModelInput]>) {
     if provider.get("models").is_none() {
@@ -2019,8 +1774,8 @@ fn apply_openai_compatible_provider_sync(
 /// Returns the modified config Value
 fn apply_clear_to_config(mut config: Value, proxy_url: Option<&str>, clear_legacy: bool) -> Value {
     if let Some(provider) = config.get_mut("provider").and_then(|p| p.as_object_mut()) {
-        // 1. Remove antigravity-manager provider
-        provider.remove(ANTIGRAVITY_PROVIDER_ID);
+        // 1. Remove agy-acp provider
+        provider.remove(PROVIDER_ID);
 
         // 2. Cleanup legacy entries if requested
         if clear_legacy {
@@ -2129,7 +1884,7 @@ mod tests {
     fn apply_sync_migrates_old_alias_keys_to_canonical() {
         let config = serde_json::json!({
             "provider": {
-                ANTIGRAVITY_PROVIDER_ID: {
+                PROVIDER_ID: {
                     "models": {
                         "gemini-3.1-pro-high": { "from_high": true },
                         "gemini-3.1-pro-low": { "from_low": true },
@@ -2140,7 +1895,7 @@ mod tests {
         });
 
         let updated = apply_sync_to_config(config, "http://localhost:8045", "key", Some(&[]));
-        let models = updated["provider"][ANTIGRAVITY_PROVIDER_ID]["models"]
+        let models = updated["provider"][PROVIDER_ID]["models"]
             .as_object()
             .expect("models object");
         let canonical = models
@@ -2162,7 +1917,7 @@ mod tests {
     fn apply_sync_keeps_non_conflicting_user_fields() {
         let config = serde_json::json!({
             "provider": {
-                ANTIGRAVITY_PROVIDER_ID: {
+                PROVIDER_ID: {
                     "models": {
                         "gemini-3.1-pro": { "canonical_only": "keep" },
                         "gemini-3.1-pro-high": { "alias_only": "also keep" }
@@ -2172,7 +1927,7 @@ mod tests {
         });
 
         let updated = apply_sync_to_config(config, "http://localhost:8045", "key", Some(&[]));
-        let canonical = updated["provider"][ANTIGRAVITY_PROVIDER_ID]["models"]["gemini-3.1-pro"]
+        let canonical = updated["provider"][PROVIDER_ID]["models"]["gemini-3.1-pro"]
             .as_object()
             .expect("canonical model");
 
@@ -2212,7 +1967,7 @@ mod tests {
 
         let config = serde_json::json!({
             "provider": {
-                ANTIGRAVITY_PROVIDER_ID: {
+                PROVIDER_ID: {
                     "models": {
                         "gemini-3.1-pro": { "custom": "canonical" },
                         "gemini-3.1-pro-high": { "custom": "alias" }
@@ -2227,7 +1982,7 @@ mod tests {
         });
 
         assert_eq!(
-            updated["provider"][ANTIGRAVITY_PROVIDER_ID]["models"]["gemini-3.1-pro"]["custom"],
+            updated["provider"][PROVIDER_ID]["models"]["gemini-3.1-pro"]["custom"],
             "canonical"
         );
         assert_eq!(*warnings.lock().expect("warning counter lock"), 1);
@@ -2578,13 +2333,13 @@ mod tests {
 
         let result = apply_sync_to_config(config, "http://localhost:3000", "test-api-key", None);
 
-        // antigravity-manager provider should be created
+        // agy-acp provider should be created
         let provider = result.get("provider").unwrap();
-        let ag = provider.get(ANTIGRAVITY_PROVIDER_ID).unwrap();
+        let ag = provider.get(PROVIDER_ID).unwrap();
 
         // Check npm and name
         assert_eq!(ag.get("npm").unwrap(), "@ai-sdk/anthropic");
-        assert_eq!(ag.get("name").unwrap(), "Antigravity Manager");
+        assert_eq!(ag.get("name").unwrap(), "Agy ACP");
 
         // Check options
         let options = ag.get("options").unwrap();
@@ -2599,7 +2354,7 @@ mod tests {
         let result = apply_sync_to_config(config, "http://localhost:3000", "test-api-key", None);
 
         let provider = result.get("provider").unwrap();
-        let ag = provider.get(ANTIGRAVITY_PROVIDER_ID).unwrap();
+        let ag = provider.get(PROVIDER_ID).unwrap();
         let models = ag.get("models").unwrap().as_object().unwrap();
 
         // Should have all catalog models
@@ -2631,7 +2386,7 @@ mod tests {
             &path,
             r#"{ // Existing OpenCode file with uninitialized maps
                 "provider": {
-                    "antigravity-manager": {"models": null, "options": null, "name": "Local"},
+                    "agy-acp": {"models": null, "options": null, "name": "Local"},
                     "other": {"models": {"custom": {}}},
                 }
             }"#,
@@ -2641,13 +2396,13 @@ mod tests {
         sync_manager_provider_to_path(&path, "http://localhost:3000", "test-key", Some(&selected))
             .unwrap();
         let saved = parse_config_file(&path).unwrap();
-        let provider = &saved["provider"][ANTIGRAVITY_PROVIDER_ID];
+        let provider = &saved["provider"][PROVIDER_ID];
         assert_eq!(
             provider["models"]["gemini-4-example-dynamic"]["name"],
             "Dynamic Example"
         );
         assert_eq!(provider["options"]["apiKey"], "test-key");
-        assert_eq!(provider["name"], "Antigravity Manager");
+        assert_eq!(provider["name"], "Agy ACP");
         assert!(saved["provider"]["other"]["models"]["custom"].is_object());
     }
 
@@ -2664,7 +2419,7 @@ mod tests {
         );
 
         let provider = result.get("provider").unwrap();
-        let ag = provider.get(ANTIGRAVITY_PROVIDER_ID).unwrap();
+        let ag = provider.get(PROVIDER_ID).unwrap();
         let models = ag.get("models").unwrap().as_object().unwrap();
 
         assert!(models.contains_key("claude-sonnet-4-6"));
@@ -2681,9 +2436,9 @@ mod tests {
     fn test_openai_compatible_sync_creates_apikey_fun_provider() {
         let config = serde_json::json!({
             "provider": {
-                ANTIGRAVITY_PROVIDER_ID: {
+                PROVIDER_ID: {
                     "npm": "@ai-sdk/anthropic",
-                    "name": "Antigravity Manager",
+                    "name": "Agy ACP",
                     "options": { "apiKey": "ag-key" }
                 }
             }
@@ -2704,8 +2459,8 @@ mod tests {
 
         let provider = result.get("provider").unwrap();
         assert!(
-            provider.get(ANTIGRAVITY_PROVIDER_ID).is_some(),
-            "antigravity-manager provider should be preserved"
+            provider.get(PROVIDER_ID).is_some(),
+            "agy-acp provider should be preserved"
         );
         let fun = provider.get(APIKEY_FUN_PROVIDER_ID).unwrap();
         assert_eq!(fun.get("npm").unwrap(), OPENAI_COMPATIBLE_NPM);
@@ -2839,7 +2594,7 @@ mod tests {
             "provider": {
                 "apikey-fun-123456": { "name": "APIKEY.FUN (123456)" },
                 "apikey-fun-abcdef": { "name": "APIKEY.FUN (abcdef)" },
-                "antigravity-manager": { "name": "Antigravity" }
+                "agy-acp": { "name": "Antigravity" }
             }
         });
 
@@ -2849,7 +2604,7 @@ mod tests {
         assert_eq!(providers.len(), 2);
         assert!(!providers.contains_key("apikey-fun-123456"));
         assert!(providers.contains_key("apikey-fun-abcdef"));
-        assert!(providers.contains_key("antigravity-manager"));
+        assert!(providers.contains_key("agy-acp"));
     }
 
     #[test]
@@ -2871,7 +2626,7 @@ mod tests {
     fn test_apply_remove_nonexistent_provider_returns_false() {
         let config = serde_json::json!({
             "provider": {
-                "antigravity-manager": { "name": "Antigravity" }
+                "agy-acp": { "name": "Antigravity" }
             }
         });
 
@@ -2880,7 +2635,7 @@ mod tests {
         assert!(result["provider"]
             .as_object()
             .unwrap()
-            .contains_key("antigravity-manager"));
+            .contains_key("agy-acp"));
     }
 
     #[test]
@@ -2902,12 +2657,12 @@ mod tests {
         // Path traversal characters are rejected by the charset check
         assert!(remove_opencode_provider("../../etc/passwd").is_err());
         // Reserved provider cannot be removed through this path
-        assert!(remove_opencode_provider(ANTIGRAVITY_PROVIDER_ID).is_err());
+        assert!(remove_opencode_provider(PROVIDER_ID).is_err());
         // Providers not owned by this feature are refused
         for id in ["anthropic", "openai", "github-copilot", "openrouter"] {
             let err = remove_opencode_provider(id).expect_err("unmanaged provider must be refused");
             assert!(
-                err.contains("is not managed by Antigravity-Manager"),
+                err.contains("is not managed by Agy ACP"),
                 "unexpected error for {}: {}",
                 id,
                 err
@@ -2924,10 +2679,10 @@ mod tests {
             "Invalid OpenCode provider id 'a/b': only letters, digits, '-' and '_' are allowed"
         ));
         assert!(is_provider_validation_error(
-            "Provider 'antigravity-manager' is reserved and cannot be removed; use clear instead"
+            "Provider 'agy-acp' is reserved and cannot be removed; use clear instead"
         ));
         assert!(is_provider_validation_error(
-            "Provider 'openai' is not managed by Antigravity-Manager and cannot be removed"
+            "Provider 'openai' is not managed by Agy ACP and cannot be removed"
         ));
         // Generic OS errors must stay 5xx
         assert!(!is_provider_validation_error(
@@ -3092,7 +2847,7 @@ mod tests {
             assert!(!path.with_extension("tmp").exists());
             assert!(!tmp
                 .path()
-                .join(format!("{OPENCODE_CONFIG_FILE_JSONC}{BACKUP_SUFFIX}"))
+                .join(format!("{OPENCODE_CONFIG_FILE_JSONC}.agy-acp.bak"))
                 .exists());
         }
         // A read error must also propagate instead of replacing the config.
@@ -3141,7 +2896,7 @@ mod tests {
         );
         let backup = tmp
             .path()
-            .join(format!("{OPENCODE_CONFIG_FILE_JSONC}{BACKUP_SUFFIX}"));
+            .join(format!("{OPENCODE_CONFIG_FILE_JSONC}.agy-acp.bak"));
         assert_eq!(fs::read_to_string(&backup).unwrap(), content);
         sync_openai_provider_to_path(
             &path,
@@ -3231,10 +2986,35 @@ mod tests {
     // Tests for apply_clear_to_config
 
     #[test]
+    fn provider_written_before_the_rename_is_replaced_not_duplicated() {
+        let before = r#"{"provider": {
+            "antigravity-manager": {"name": "old", "options": {"apiKey": "sk-old", "extra": 1}},
+            "openai": {"name": "kept"}
+        }}"#;
+        let synced = apply_sync_to_config(
+            parse_config(before).unwrap(),
+            "http://127.0.0.1:8045",
+            "sk-new",
+            None,
+        );
+        let providers = synced["provider"].as_object().unwrap();
+        assert_eq!(providers.len(), 2);
+        assert_eq!(providers["agy-acp"]["name"], "Agy ACP");
+        assert_eq!(providers["agy-acp"]["options"]["apiKey"], "sk-new");
+        assert_eq!(providers["agy-acp"]["options"]["extra"], 1);
+
+        let cleared = apply_clear_to_config(parse_config(before).unwrap(), None, false);
+        assert_eq!(
+            cleared["provider"],
+            serde_json::json!({"openai": {"name": "kept"}})
+        );
+    }
+
+    #[test]
     fn test_clear_removes_antigravity_provider() {
         let config = serde_json::json!({
             "provider": {
-                "antigravity-manager": {
+                "agy-acp": {
                     "options": { "baseURL": "http://localhost:3000/v1" }
                 },
                 "google": { "options": { "apiKey": "key" } }
@@ -3245,8 +3025,8 @@ mod tests {
 
         let provider = result.get("provider").unwrap();
         assert!(
-            provider.get(ANTIGRAVITY_PROVIDER_ID).is_none(),
-            "antigravity-manager should be removed"
+            provider.get(PROVIDER_ID).is_none(),
+            "agy-acp should be removed"
         );
         assert!(
             provider.get("google").is_some(),
@@ -3403,7 +3183,7 @@ mod tests {
     fn test_clear_removes_empty_provider() {
         let config = serde_json::json!({
             "provider": {
-                "antigravity-manager": {
+                "agy-acp": {
                     "options": { "baseURL": "http://localhost:3000/v1" }
                 }
             }
@@ -3437,7 +3217,7 @@ mod tests {
         let models = result
             .get("provider")
             .unwrap()
-            .get(ANTIGRAVITY_PROVIDER_ID)
+            .get(PROVIDER_ID)
             .unwrap()
             .get("models")
             .unwrap()
@@ -3475,7 +3255,7 @@ mod tests {
         let models = result
             .get("provider")
             .unwrap()
-            .get(ANTIGRAVITY_PROVIDER_ID)
+            .get(PROVIDER_ID)
             .unwrap()
             .get("models")
             .unwrap()
@@ -3498,7 +3278,7 @@ mod tests {
     fn test_sync_fallback_preserves_user_defined_model() {
         let config = serde_json::json!({
             "provider": {
-                "antigravity-manager": {
+                "agy-acp": {
                     "models": {
                         "custom-future-model": {
                             "name": "My Custom Name",
@@ -3520,7 +3300,7 @@ mod tests {
         let entry = result
             .get("provider")
             .unwrap()
-            .get(ANTIGRAVITY_PROVIDER_ID)
+            .get(PROVIDER_ID)
             .unwrap()
             .get("models")
             .unwrap()
@@ -3751,7 +3531,7 @@ mod tests {
         let models = result
             .get("provider")
             .unwrap()
-            .get(ANTIGRAVITY_PROVIDER_ID)
+            .get(PROVIDER_ID)
             .unwrap()
             .get("models")
             .unwrap()
@@ -3781,7 +3561,7 @@ mod tests {
 pub fn read_opencode_config_content(file_name: Option<String>) -> Result<String, String> {
     let _lock = acquire_opencode_config_lock();
 
-    let Some((opencode_path, ag_config_path, ag_accounts_path)) = get_config_paths() else {
+    let Some((opencode_path, ag_config_path)) = get_config_paths() else {
         return Err("Failed to get OpenCode config directory".to_string());
     };
 
@@ -3790,7 +3570,6 @@ pub fn read_opencode_config_content(file_name: Option<String>) -> Result<String,
         OPENCODE_CONFIG_FILE,
         OPENCODE_CONFIG_FILE_JSONC,
         ANTIGRAVITY_CONFIG_FILE,
-        ANTIGRAVITY_ACCOUNTS_FILE,
     ];
 
     // Determine which file to read. Both opencode.json and opencode.jsonc map to the
@@ -3799,7 +3578,6 @@ pub fn read_opencode_config_content(file_name: Option<String>) -> Result<String,
     // happens to be opencode.jsonc.
     let target_path = match file_name.as_deref() {
         Some(name) if name == ANTIGRAVITY_CONFIG_FILE => ag_config_path,
-        Some(name) if name == ANTIGRAVITY_ACCOUNTS_FILE => ag_accounts_path,
         Some(name) if name == OPENCODE_CONFIG_FILE || name == OPENCODE_CONFIG_FILE_JSONC => {
             opencode_path
         }
@@ -3835,7 +3613,6 @@ pub async fn get_opencode_sync_status(proxy_url: String) -> Result<OpencodeStatu
                 OPENCODE_CONFIG_FILE.to_string(),
                 OPENCODE_CONFIG_FILE_JSONC.to_string(),
                 ANTIGRAVITY_CONFIG_FILE.to_string(),
-                ANTIGRAVITY_ACCOUNTS_FILE.to_string(),
             ],
         })
     })
@@ -3873,14 +3650,11 @@ pub fn get_canonical_families() -> Vec<CanonicalFamilyDto> {
 pub async fn execute_opencode_sync(
     proxy_url: String,
     api_key: String,
-    sync_accounts: Option<bool>,
     models: Option<Vec<ModelInput>>,
 ) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
-        sync_opencode_config(&proxy_url, &api_key, sync_accounts.unwrap_or(false), models)
-    })
-    .await
-    .unwrap_or_else(|_| Err("Failed to execute sync".to_string()))
+    tokio::task::spawn_blocking(move || sync_opencode_config(&proxy_url, &api_key, models))
+        .await
+        .unwrap_or_else(|_| Err("Failed to execute sync".to_string()))
 }
 
 #[tauri::command]
@@ -3957,11 +3731,11 @@ fn base_url_matches(config_url: &str, proxy_url: &str) -> bool {
     normalized_config == normalized_proxy
 }
 
-/// Clear OpenCode config by removing antigravity-manager provider and optionally cleaning up legacy entries
+/// Clear OpenCode config by removing agy-acp provider and optionally cleaning up legacy entries
 fn clear_opencode_config(proxy_url: Option<String>, clear_legacy: bool) -> Result<(), String> {
     let _lock = acquire_opencode_config_lock();
 
-    let Some((config_path, _, accounts_path)) = get_config_paths() else {
+    let Some((config_path, _)) = get_config_paths() else {
         return Err("Failed to get OpenCode config directory".to_string());
     };
 
@@ -3974,7 +3748,7 @@ fn clear_opencode_config(proxy_url: Option<String>, clear_legacy: bool) -> Resul
             .map_err(|e| format!("Failed to read config: {}", e))?;
 
         // Tolerate JSONC (comments + trailing commas) when the user's config is opencode.jsonc.
-        let config: Value = parse_jsonc(&content)
+        let config: Value = parse_config(&content)
             .filter(Value::is_object)
             .ok_or_else(|| {
                 "OpenCode config must be a valid JSON/JSONC object; file left unchanged".to_string()
@@ -3982,30 +3756,6 @@ fn clear_opencode_config(proxy_url: Option<String>, clear_legacy: bool) -> Resul
         let config = apply_clear_to_config(config, proxy_url.as_deref(), clear_legacy);
 
         atomically_write_config(&config_path, &config)?;
-    }
-
-    // Process antigravity-accounts.json
-    let accounts_backup_new =
-        accounts_path.with_file_name(format!("{}{}", ANTIGRAVITY_ACCOUNTS_FILE, BACKUP_SUFFIX));
-    let accounts_backup_old = accounts_path.with_file_name(format!(
-        "{}{}",
-        ANTIGRAVITY_ACCOUNTS_FILE, OLD_BACKUP_SUFFIX
-    ));
-
-    if accounts_backup_new.exists() {
-        // Restore from new backup
-        restore_backup_to_target(&accounts_backup_new, &accounts_path, "accounts from backup")?;
-    } else if accounts_backup_old.exists() {
-        // Restore from old backup
-        restore_backup_to_target(
-            &accounts_backup_old,
-            &accounts_path,
-            "accounts from old backup",
-        )?;
-    } else if accounts_path.exists() {
-        // No backup found, delete the file
-        fs::remove_file(&accounts_path)
-            .map_err(|e| format!("Failed to remove accounts file: {}", e))?;
     }
 
     Ok(())
@@ -4112,7 +3862,7 @@ pub fn extract_providers_from_config(config: &Value) -> Vec<OpencodeProviderSumm
 pub fn read_opencode_providers() -> Result<Vec<OpencodeProviderSummary>, String> {
     let _lock = acquire_opencode_config_lock();
 
-    let Some((config_path, _, _)) = get_config_paths() else {
+    let Some((config_path, _)) = get_config_paths() else {
         return Err("Failed to get OpenCode config directory".to_string());
     };
 
@@ -4122,7 +3872,7 @@ pub fn read_opencode_providers() -> Result<Vec<OpencodeProviderSummary>, String>
 
     let content = fs::read_to_string(&config_path)
         .map_err(|e| format!("Failed to read OpenCode config: {}", e))?;
-    let config: Value = parse_jsonc(&content)
+    let config: Value = parse_config(&content)
         .filter(Value::is_object)
         .ok_or_else(|| "OpenCode config is not valid JSON/JSONC".to_string())?;
 
@@ -4149,10 +3899,10 @@ pub fn remove_opencode_provider(provider_id: &str) -> Result<(), String> {
     let provider_id = provider_id.trim();
     validate_provider_id(provider_id)?;
 
-    if provider_id == ANTIGRAVITY_PROVIDER_ID {
+    if provider_id == PROVIDER_ID {
         return Err(format!(
             "Provider '{}' is reserved and cannot be removed; use clear instead",
-            ANTIGRAVITY_PROVIDER_ID
+            PROVIDER_ID
         ));
     }
 
@@ -4161,14 +3911,14 @@ pub fn remove_opencode_provider(provider_id: &str) -> Result<(), String> {
         && !provider_id.starts_with(&format!("{}-", APIKEY_FUN_PROVIDER_ID))
     {
         return Err(format!(
-            "Provider '{}' is not managed by Antigravity-Manager and cannot be removed",
+            "Provider '{}' is not managed by Agy ACP and cannot be removed",
             provider_id
         ));
     }
 
     let _lock = acquire_opencode_config_lock();
 
-    let Some((config_path, _, _)) = get_config_paths() else {
+    let Some((config_path, _)) = get_config_paths() else {
         return Err("Failed to get OpenCode config directory".to_string());
     };
 
@@ -4178,7 +3928,7 @@ pub fn remove_opencode_provider(provider_id: &str) -> Result<(), String> {
 
     let content = fs::read_to_string(&config_path)
         .map_err(|e| format!("Failed to read OpenCode config: {}", e))?;
-    let config: Value = parse_jsonc(&content)
+    let config: Value = parse_config(&content)
         .filter(Value::is_object)
         .ok_or_else(|| "OpenCode config must be a valid JSON/JSONC object".to_string())?;
 

@@ -128,7 +128,6 @@ jobs:
           random_key="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
           cid="$(docker run -d \
             --name "acp-smoke-${ARCH}-${GITHUB_RUN_ID}" \
-            -e ABV_ACP_ENABLED=1 \
             -e API_KEY="$random_key" \
             -e ABV_API_KEY="$random_key" \
             -e WEB_PASSWORD="$random_key" \
@@ -167,7 +166,7 @@ jobs:
               exit 1
             fi
             body="$(curl -s --max-time 20 -H "Authorization: Bearer $random_key" "http://127.0.0.1:${port}/api/proxy/acp/status" || true)"
-            if [ -n "$body" ] && printf '%s' "$body" | jq -e '.enabled == true and .logged_in == false and (.login_command | type == "string" and length > 0)' >/dev/null 2>&1; then
+            if [ -n "$body" ] && printf '%s' "$body" | jq -e '.logged_in == false and (.login_command | type == "string" and length > 0)' >/dev/null 2>&1; then
               echo "ACP status check passed: $body"
               status_ok=1
               break

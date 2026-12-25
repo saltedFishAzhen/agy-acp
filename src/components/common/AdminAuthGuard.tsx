@@ -63,7 +63,7 @@ export const AdminAuthGuard: React.FC<{ children: React.ReactNode }> = ({ childr
             sessionStorage.setItem('abv_admin_api_key', trimmedKey);
 
             // 调用一个需要认证的 API 来验证密码是否正确
-            const response = await fetch('/api/accounts', {
+            const response = await fetch('/api/config', {
                 method: 'GET',
                 headers: {
                     'Content-Type': 'application/json',

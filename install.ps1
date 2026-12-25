@@ -1,4 +1,4 @@
-# Antigravity Tools Install Script for Windows
+# Agy ACP Install Script for Windows
 # Usage: irm https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/install.ps1 | iex
 #
 # Parameters (set before running):
@@ -11,7 +11,7 @@ if (-not $DryRun) { $DryRun = $false }
 $ErrorActionPreference = "Continue"
 
 $Repo = "saltedFishAzhen/agy-acp"
-$AppName = "Antigravity Tools"
+$AppName = "Agy ACP"
 $GithubApi = "https://api.github.com/repos/$Repo/releases"
 $script:ReleaseVersion = ""
 $script:DownloadUrl = ""
@@ -90,9 +90,9 @@ function Get-ReleaseVersion {
 }
 
 function Get-DownloadUrl {
-    # NSIS installer: Antigravity.Tools_4.3.3_x64-setup.exe
-    $script:DownloadUrl = "https://github.com/$Repo/releases/download/v$($script:ReleaseVersion)/Antigravity.Tools_$($script:ReleaseVersion)_x64-setup.exe"
-    $script:Filename = "Antigravity.Tools_$($script:ReleaseVersion)_x64-setup.exe"
+    # NSIS installer: Agy.ACP_4.3.3_x64-setup.exe
+    $script:DownloadUrl = "https://github.com/$Repo/releases/download/v$($script:ReleaseVersion)/Agy.ACP_$($script:ReleaseVersion)_x64-setup.exe"
+    $script:Filename = "Agy.ACP_$($script:ReleaseVersion)_x64-setup.exe"
 
     Info "Download URL: $($script:DownloadUrl)"
 }

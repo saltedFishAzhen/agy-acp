@@ -1,7 +1,6 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-    AlertTriangle,
     ArrowUpRight,
     Flame,
     Clock,
@@ -11,7 +10,6 @@ import {
 } from 'lucide-react';
 import { HourlyUsagePoint } from './HourlyTrendBarCard';
 import { ModelShareItem } from './TopModelsShareCard';
-import { AccountTokenStats } from '../../pages/TokenStats';
 import { request as invoke } from '../../utils/request';
 import { UserTokenStatsModal, UserTokenSummaryItem } from '../user_tokens/UserTokenStatsModal';
 
@@ -22,7 +20,6 @@ interface TokenStatsSummary {
     total_reasoning_tokens?: number;
     total_tokens: number;
     total_requests: number;
-    unique_accounts: number;
     avg_ttft_ms?: number;
 }
 
@@ -31,7 +28,6 @@ interface CyberCockpitViewProps {
     hourlyData: HourlyUsagePoint[];
     timelineData?: any[];
     modelShareItems: ModelShareItem[];
-    accountData: AccountTokenStats[];
     timeRange: 'minute' | 'hourly' | 'daily' | 'weekly' | 'all';
     minuteSpan?: '1h' | '24h';
     rankingQuery?: { timeRange: 'minute' | 'hourly' | 'daily' | 'weekly' | 'all'; startTs: number; seq: number } | null;
@@ -64,7 +60,6 @@ export const CyberCockpitView: React.FC<CyberCockpitViewProps> = ({
     summary,
     hourlyData = [],
     modelShareItems = [],
-    accountData = [],
     timeRange,
     minuteSpan,
     rankingQuery,
@@ -75,7 +70,7 @@ export const CyberCockpitView: React.FC<CyberCockpitViewProps> = ({
     setShowPricingModal,
 }) => {
     const { t } = useTranslation();
-    const [rightTab, setRightTab] = useState<'accounts' | 'models' | 'users'>('accounts');
+    const [rightTab, setRightTab] = useState<'models' | 'users'>('models');
     const [selectedModelIdx, setSelectedModelIdx] = useState<number | null>(null);
     const [hoveredHourIdx, setHoveredHourIdx] = useState<number | null>(null);
     const [userTokensRank, setUserTokensRank] = useState<UserTokenRankItem[]>([]);
@@ -293,32 +288,6 @@ export const CyberCockpitView: React.FC<CyberCockpitViewProps> = ({
     }, [hourlyData]);
 
     const activeHour = hoveredHourIdx !== null ? hourBuckets[hoveredHourIdx] : null;
-
-    // 5. 账号风险监控池
-    const accountRiskPool = useMemo(() => {
-        const sorted = [...accountData].sort((a, b) => b.total_tokens - a.total_tokens);
-        const maxTokens = sorted[0]?.total_tokens || 1;
-        const totalTokens = summary?.total_tokens || 1;
-
-        return sorted.map((acc, idx) => {
-            const sharePct = Math.round((acc.total_tokens / totalTokens) * 100);
-            const relativePct = Math.min(100, Math.round((acc.total_tokens / maxTokens) * 100));
-            const isHighConcentration = sharePct >= 45 && sorted.length > 1;
-
-            return {
-                rank: idx + 1,
-                email: acc.account_email,
-                name: acc.account_email.split('@')[0],
-                tokens: acc.total_tokens,
-                requests: acc.request_count,
-                sharePct,
-                relativePct,
-                isHighConcentration,
-                isPrimary: idx === 0,
-                approxCost: (acc.total_tokens * 2.0) / 1000000,
-            };
-        });
-    }, [accountData, summary]);
 
     // 6. 完整模型消耗排行榜
     const allModelsRankList = useMemo(() => {
@@ -749,22 +718,11 @@ export const CyberCockpitView: React.FC<CyberCockpitViewProps> = ({
                     </div>
                 </div>
 
-                {/* ---------------- 右侧 30%：多视图自由切换（账号排查 / 模型排行 / 用户排行） ---------------- */}
+                {/* ---------------- 右侧 30%：多视图自由切换（模型排行 / 用户排行） ---------------- */}
                 <div className="col-span-3 flex flex-col gap-2.5 min-h-0 bg-white/95 dark:bg-[#0c121e] border border-gray-200/90 dark:border-[#1e2a3f] rounded-2xl p-4 shadow-sm dark:shadow-lg transition-colors">
-                    {/* Top: 多视图 Tab 切换器 (强制三等分单行、不折行) */}
+                    {/* Top: 多视图 Tab 切换器 (两等分单行、不折行) */}
                     <div className="shrink-0 flex items-center justify-between pb-1.5 border-b border-gray-100 dark:border-white/[0.06]">
                         <div className="flex items-center gap-0.5 bg-gray-100 dark:bg-[#121929] border border-gray-200 dark:border-[#1f2b42] rounded-lg p-0.5 w-full">
-                            <button
-                                onClick={() => setRightTab('accounts')}
-                                className={`flex-1 py-1.5 px-1.5 text-center rounded-md text-[11px] font-mono font-medium transition-all whitespace-nowrap ${
-                                    rightTab === 'accounts'
-                                        ? 'bg-white dark:bg-[#1e2a40] text-blue-600 dark:text-emerald-400 font-bold shadow-sm'
-                                        : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
-                                }`}
-                                title={`${t('token_stats.cockpit_account_audit', '账号排查')} (${accountData.length})`}
-                            >
-                                {t('token_stats.cockpit_tab_accounts', '账号')}
-                            </button>
                             <button
                                 onClick={() => setRightTab('models')}
                                 className={`flex-1 py-1.5 px-1.5 text-center rounded-md text-[11px] font-mono font-medium transition-all whitespace-nowrap ${
@@ -792,75 +750,7 @@ export const CyberCockpitView: React.FC<CyberCockpitViewProps> = ({
 
                     {/* Middle: 完整的消耗列表 (三视图完全国际化 + 完整名 title tooltip) */}
                     <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-1 scrollbar-thin scrollbar-thumb-gray-200 dark:scrollbar-thumb-[#1e293b]">
-                        {rightTab === 'accounts' ? (
-                            accountRiskPool.length === 0 ? (
-                                <div className="text-center text-xs text-gray-400 py-12 font-mono">
-                                    {t('token_stats.no_account_activity', '暂无账号调用')}
-                                </div>
-                            ) : (
-                                accountRiskPool.map((acc) => (
-                                    <div
-                                        key={acc.email}
-                                        className={`p-2.5 rounded-xl border transition-all ${
-                                            acc.isHighConcentration
-                                                ? 'bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30'
-                                                : 'bg-gray-50/80 dark:bg-[#111929] border-gray-200/70 dark:border-[#1b263b] hover:border-gray-300 dark:hover:border-[#2a3a59]'
-                                        }`}
-                                    >
-                                        <div className="flex items-center justify-between text-xs font-mono mb-1 gap-2">
-                                            <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                                                <span
-                                                    className={`w-4 h-4 rounded text-[10px] flex items-center justify-center font-bold shrink-0 ${
-                                                        acc.rank === 1
-                                                            ? 'bg-amber-400 text-black'
-                                                            : acc.rank === 2
-                                                            ? 'bg-gray-300 text-black'
-                                                            : acc.rank === 3
-                                                            ? 'bg-amber-700 text-white'
-                                                            : 'bg-gray-200 dark:bg-[#1f293d] text-gray-600 dark:text-gray-400'
-                                                    }`}
-                                                >
-                                                    {acc.rank}
-                                                </span>
-                                                <span className="text-gray-800 dark:text-gray-200 font-semibold truncate" title={acc.email}>
-                                                    {acc.name}
-                                                </span>
-                                                {acc.isPrimary && (
-                                                    <span className="text-[9px] px-1 py-0.2 rounded bg-amber-100 dark:bg-amber-400/20 text-amber-700 dark:text-amber-300 font-mono shrink-0">
-                                                        {t('token_stats.cockpit_primary_badge', '主力')}
-                                                    </span>
-                                                )}
-                                            </div>
-                                            <span className="text-blue-600 dark:text-emerald-400 font-bold font-mono shrink-0">
-                                                {formatNumber(acc.tokens)}
-                                            </span>
-                                        </div>
-
-                                        <div className="w-full h-1.5 bg-gray-200 dark:bg-[#172236] rounded-full overflow-hidden mb-1.5">
-                                            <div
-                                                className={`h-full ${
-                                                    acc.isHighConcentration
-                                                        ? 'bg-amber-500 dark:bg-amber-400'
-                                                        : 'bg-gradient-to-r from-blue-500 dark:from-emerald-500 to-cyan-500 dark:to-teal-400'
-                                                }`}
-                                                style={{ width: `${acc.relativePct}%` }}
-                                            />
-                                        </div>
-
-                                        <div className="flex items-center justify-between text-[10px] font-mono text-gray-500 dark:text-gray-400">
-                                            <span>{t('token_stats.percentage', '占比')}: {acc.sharePct}% ({acc.requests} {t('token_stats.times', '次')})</span>
-                                            {acc.isHighConcentration ? (
-                                                <span className="text-amber-600 dark:text-amber-400 font-bold flex items-center gap-0.5">
-                                                    <AlertTriangle className="w-3 h-3" /> {t('token_stats.cockpit_high_concentration', '流量高度集中')}
-                                                </span>
-                                            ) : (
-                                                <span>~${acc.approxCost.toFixed(2)}</span>
-                                            )}
-                                        </div>
-                                    </div>
-                                ))
-                            )
-                        ) : rightTab === 'models' ? (
+                        {rightTab === 'models' ? (
                             allModelsRankList.length === 0 ? (
                                 <div className="text-center text-xs text-gray-400 py-12 font-mono">
                                     {t('token_stats.no_model_activity', '暂无模型活动')}

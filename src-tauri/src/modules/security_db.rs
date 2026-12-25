@@ -66,7 +66,7 @@ pub struct IpRanking {
 
 /// 获取安全数据库路径
 pub fn get_security_db_path() -> Result<PathBuf, String> {
-    let data_dir = crate::modules::account::get_data_dir()?;
+    let data_dir = crate::modules::data_dir::get_data_dir()?;
     Ok(data_dir.join("security.db"))
 }
 

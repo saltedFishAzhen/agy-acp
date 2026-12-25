@@ -1,14 +1,14 @@
-# Maintainer: Antigravity Team <https://github.com/saltedFishAzhen/agy-acp>
-pkgname=antigravity-tools-bin
+# Maintainer: Agy ACP maintainers <https://github.com/saltedFishAzhen/agy-acp>
+pkgname=agy-acp-bin
 pkgver=${_pkgver}
 pkgrel=1
-pkgdesc="Professional AI Account Management & Proxy System (Binary Version)"
+pkgdesc="Local AI gateway driven by the official agy acp (binary)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/saltedFishAzhen/agy-acp"
 license=('CC-BY-NC-SA-4.0')
 depends=('gtk3' 'libappindicator-gtk3' 'openssl' 'webkit2gtk-4.1' 'libnm' 'xdg-utils' 'librsvg')
-provides=('antigravity-tools')
-conflicts=('antigravity-tools')
+provides=('agy-acp')
+conflicts=('agy-acp')
 options=('!strip' '!debug')
 
 source_x86_64=("${pkgname}-${pkgver}-x86_64.deb::${_url_x86_64}")

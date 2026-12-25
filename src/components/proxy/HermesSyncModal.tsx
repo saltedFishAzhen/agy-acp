@@ -136,7 +136,7 @@ export function HermesSyncModal({ apiKey, getFormattedProxyUrl, onClose, onSyncD
             return;
         }
         if (activateProvider && !availableDefaultModels.some(model => model.id === defaultModel)) {
-            showToast(t('proxy.hermes_sync.default_model_invalid', { defaultValue: 'Select a default model available through Antigravity Manager' }), 'error');
+            showToast(t('proxy.hermes_sync.default_model_invalid', { defaultValue: 'Select a default model available through Agy ACP' }), 'error');
             return;
         }
 
@@ -171,9 +171,9 @@ export function HermesSyncModal({ apiKey, getFormattedProxyUrl, onClose, onSyncD
                             </div>
                             <div>
                                 <h3 className="text-sm font-bold text-gray-900 dark:text-base-content">
-                                    {t('proxy.hermes_sync.modal_title', { defaultValue: 'Configure Antigravity Manager in Hermes' })}
+                                    {t('proxy.hermes_sync.modal_title', { defaultValue: 'Configure Agy ACP in Hermes' })}
                                 </h3>
-                                <p className="text-[10px] text-gray-400 mt-0.5">$HERMES_HOME/config.yaml → providers.antigravity-manager</p>
+                                <p className="text-[10px] text-gray-400 mt-0.5">$HERMES_HOME/config.yaml → providers.agy-acp</p>
                             </div>
                         </div>
                         <button type="button" onClick={onClose} aria-label={t('common.close', { defaultValue: 'Close' })} className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-base-300 transition-colors">
@@ -283,7 +283,7 @@ export function HermesSyncModal({ apiKey, getFormattedProxyUrl, onClose, onSyncD
                                 <label className={cn("flex items-start gap-2 p-3 rounded-xl border cursor-pointer transition-all", activateProvider ? "border-purple-400 bg-purple-50/50 dark:bg-purple-900/10" : "border-gray-200 dark:border-base-300")}>
                                     <Checkbox checked={activateProvider} onChange={setActivateProvider} size="xs" tone="primary" className="mt-0.5" />
                                     <span>
-                                        <span className="block text-xs font-bold">{t('proxy.hermes_sync.activate_provider', { defaultValue: 'Make Antigravity Manager the default Hermes provider' })}</span>
+                                        <span className="block text-xs font-bold">{t('proxy.hermes_sync.activate_provider', { defaultValue: 'Make Agy ACP the default Hermes provider' })}</span>
                                         <span className="block text-[10px] text-gray-400 mt-0.5">{t('proxy.hermes_sync.activate_provider_desc', { defaultValue: 'Off by default so your current Hermes provider is not changed.' })}</span>
                                     </span>
                                 </label>

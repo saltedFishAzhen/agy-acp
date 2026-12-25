@@ -21,12 +21,12 @@ use crate::proxy::mappers::claude::{
 };
 use crate::proxy::mappers::context_manager::ContextManager;
 use crate::proxy::model_specs;
+use crate::proxy::pipeline::retry::MAX_ATTEMPTS;
 use crate::proxy::pipeline::timing::{TimingBuilderExt, TimingHeaders};
 use crate::proxy::server::AppState;
-use crate::proxy::upstream::client::{mask_email, parse_endpoint_name};
 use axum::http::HeaderMap;
 use dashmap::DashMap;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 /// 基于代际租约与滑动窗口的压缩免死状态机 (Compaction Immunity Lease)
 /// 替代原无类型 DashSet 单次原子核销机制，天然支持并发请求、工具调用与网络重试；
@@ -840,7 +840,6 @@ fn normalize_non_v3_claude_thinking(
 
 // ===== 统一退避策略模块 =====
 // 移除本地重复定义，使用 common 中的统一实现
-use super::common::{apply_retry_strategy, RetryStrategy};
 
 // ===== 退避策略模块结束 =====
 
@@ -1004,11 +1003,8 @@ mod variant_tests {
         );
         assert_eq!(intent.routing_effort.as_deref(), Some("high"));
 
-        request.model = crate::proxy::common::model_mapping::finalize_gated_model_route(
-            &request.model,
-            false,
-            intent.routing_effort.as_deref(),
-        );
+        request.model =
+            crate::proxy::acp::route_model(&request.model, intent.routing_effort.as_deref());
         assert_eq!(request.model, "claude-opus-5-5-high");
 
         let spec =
@@ -1180,21 +1176,9 @@ fn claude_stream_chunk_has_error_event(bytes: &[u8]) -> bool {
     crate::proxy::pipeline::stream_peek::has_anthropic_error_event(bytes)
 }
 
-/// [Issue #3634] 规范化 Claude 协议的 HTTP 错误状态码。
-/// 1. HTTP 529 统一转为 HTTP 429：避免触发 Claude Code PB(an) 的过载降级状态机（强制关闭 fastMode 并进入 10~30 分钟过载冷却）；
-/// 2. HTTP 403 统一转为 HTTP 503：避免 Claude Code 客户端误判为鉴权失效并强制退出登录。
-pub(crate) fn normalize_claude_error_status(status_code: u16) -> StatusCode {
-    crate::proxy::pipeline::terminal::protocol_status("claude", status_code)
-}
-
 /// 处理 Claude messages 请求
 ///
 /// 处理 Chat 消息请求流程
-/// 判定本次请求是否启用了上游思考（供 QoS 阈值分档使用）。
-fn request_enables_thinking(request_thinking: bool, gemini_body: &serde_json::Value) -> bool {
-    request_thinking || crate::proxy::pipeline::qos::payload_enables_thinking(gemini_body, None)
-}
-
 pub async fn handle_messages(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1256,19 +1240,13 @@ pub async fn handle_messages(
             }
         };
 
-    let allowed_accounts = user_identity
-        .as_ref()
-        .and_then(|id| id.allowed_accounts())
-        .cloned();
-
-    // [MODEL GATE] 入站模型闸门：缺失/不存在 → 404 model not exist；全池无配额 → 502 no quota accounts
+    // [MODEL GATE] 入站模型闸门：缺失/不存在 → 404 model not exist
     // 门禁已统一完成自定义映射、后台模型与 auto:* 自适应解析；保留原始请求名（含 -online）供联网探测与审计。
-    let gated = match crate::proxy::handlers::common::enforce_model_gate_resolved_scoped(
+    let gated = match crate::proxy::handlers::common::enforce_model_gate(
         &state,
         Some(request.model.as_str()),
         "claude",
         upstream_recorder.as_ref().map(|recorder| &recorder.0),
-        allowed_accounts.as_ref(),
     )
     .await
     {
@@ -1278,21 +1256,21 @@ pub async fn handle_messages(
     if let Err(rejection) = crate::proxy::handlers::common::enforce_token_model_access(
         user_identity.as_ref().map(|e| &e.0),
         request.model.as_str(),
-        Some(&gated.model),
+        Some(&gated),
         "claude",
         upstream_recorder.as_ref().map(|recorder| &recorder.0),
     ) {
         return rejection;
     }
     let original_requested_model = request.model.clone();
-    if gated.model != request.model {
+    if gated != request.model {
         tracing::info!(
             "[{}] [ModelGate] 复用门禁解析结果: {} -> {}",
             trace_id,
             request.model,
-            gated.model
+            gated
         );
-        request.model = gated.model.clone();
+        request.model = gated.clone();
     }
 
     // [Variant] Resolve canonical model + variant → real model + real params.
@@ -1350,11 +1328,7 @@ pub async fn handle_messages(
     let canonical_model = request.model.clone();
     // [ROUTE SINGLE ENTRY] 路由只由 router 决定；variant 仅根据已路由的物理模型
     // 解析 spec（budget / max / supports_thinking），不再做第二套档位选择。
-    request.model = crate::proxy::common::model_mapping::finalize_gated_model_route(
-        &request.model,
-        gated.from_custom_route,
-        effort_hint.as_deref(),
-    );
+    request.model = crate::proxy::acp::route_model(&request.model, effort_hint.as_deref());
     if let Some(spec) = apply_routed_spec(&mut request, effective_budget_hint) {
         // 网关权威控制模式（唯一模式）：保留客户端原始 effort/关闭信号供下游 Pipeline 单次映射解析
         if let Some(ref mut t) = request.thinking {
@@ -1978,38 +1952,16 @@ pub async fn handle_messages(
         trace_id
     );
 
-    // 1. 获取 会话 ID (已废弃基于内容的哈希，改用 TokenManager 内部的时间窗口锁定)
-    let _session_id: Option<&str> = None;
-
-    // 2. 获取 UpstreamClient
-    let upstream = state.upstream.clone();
-
-    // 3. 准备闭包
     let mut request_for_body = request.clone();
-    let token_manager = state.token_manager;
-
-    let pool_size = token_manager.len();
-    // [FIX #3485] 自适应多账号池与单账号退避最大重试次数 (单账号3次，多账号整池两轮)
-    let max_attempts = super::common::calculate_max_retry_attempts(pool_size);
 
     let mut last_error = String::new();
     let mut retried_without_thinking = false;
     let mut heal_flags = crate::proxy::pipeline::AutoHealFlags::default();
     let mut degraded_gemini_body: Option<serde_json::Value> = None;
-    let mut last_email: Option<String> = None;
     let mut last_mapped_model: Option<String> = None;
     let mut last_estimated_input: Option<u64> = None;
     let mut failure_statuses = super::common::FailureStatusTracker::default();
-    // [Grace Policy] 有状态重试裁决：同一账号在一次请求内最多 GraceRetry 一次。
-    // 历史上 Claude 使用无状态裁决 + 调度模式 allow_grace，会在单账号/缓存优先场景
-    // 反复原地等待直到 270s 全局预算耗尽，形成“越重试越慢”的活锁。
-    let mut retry_state = super::common::RequestRetryState::default();
-    let mut force_rotate = false;
     let mut used_attempts = 0usize;
-    // GraceRetry 复用同一账号凭据：不重新选号，也不消耗轮换次数（与 gemini/openai 同构）
-    let mut retry_credentials: Option<(String, String, String, String, u64)> = None;
-    let mut attempted_accounts: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
 
     // [Stage Timing] 阶段耗时度量变量 (毫秒，保留微秒级浮点精度)
     let clean_micros = clean_start.elapsed().as_micros() as u64;
@@ -2019,24 +1971,14 @@ pub async fn handle_messages(
     let mut ttft_ms: f64 = crate::proxy::pipeline::stream_peek::TTFT_UNKNOWN_MS;
     let mut headers_ms: f64 = 0.0;
 
-    // [Pipeline Budget] 请求级截止时刻由中间件注入（`pipeline::budget`），
-    // 单次上游调用的硬上限已下沉到 `upstream::client`，循环闸门统一用 `budget::exhausted()`；
-    // 因此这里不再自算 `global_deadline`，也不再有 Claude 独有的一套超时。
+    while used_attempts < MAX_ATTEMPTS {
+        let attempt = used_attempts;
+        used_attempts += 1;
 
-    let image_scheduler = state.image_scheduler.clone();
-    let mut image_permit = None;
-    let text_scheduler = state.text_scheduler.clone();
-    let mut text_permit: Option<crate::proxy::text_scheduler::TextPermit> = None;
-
-    while let Some(attempt) = super::common::next_rotation_attempt(
-        &mut used_attempts,
-        max_attempts,
-        retry_credentials.is_some(),
-    ) {
         // [Stage 2 Timing] 中转归一计时起点
         let norm_start = std::time::Instant::now();
 
-        // [Pipeline Terminal] 全局预算耗尽：统一记终态、补 last_error、直接退出轮换
+        // [Pipeline Terminal] 全局预算耗尽：统一记终态、补 last_error、直接退出
         if crate::proxy::pipeline::terminal::gate_exhausted(
             "claude",
             attempt + 1,
@@ -2053,11 +1995,8 @@ pub async fn handle_messages(
         }
 
         // 2. 模型路由解析（自定义/后台映射已由门禁单次完成，此处保持自定义裸目标契约并处理思考档位）
-        let mapped_model = crate::proxy::common::model_mapping::finalize_gated_model_route(
-            &request_for_body.model,
-            gated.from_custom_route,
-            effort_hint.as_deref(),
-        );
+        let mapped_model =
+            crate::proxy::acp::route_model(&request_for_body.model, effort_hint.as_deref());
         last_mapped_model = Some(mapped_model.clone());
 
         // 将 Claude 工具转为 Value 数组以便探测联网
@@ -2077,7 +2016,6 @@ pub async fn handle_messages(
             None,                       // body
         );
 
-        // 内容锚点只进思维库。账号粘性与上游 sessionId 用 affinity_key。
         let anchor =
             crate::proxy::session_manager::SessionManager::extract_session_id(&request_for_body);
         let session_scope = crate::proxy::thinking_store::SessionScope::resolve(
@@ -2090,144 +2028,24 @@ pub async fn handle_messages(
                 .map(|identity| identity.token_id.as_str()),
         );
         let store_key = session_scope.store_key.clone();
-        let affinity_key = session_scope.affinity_key.clone();
         let client_session_id = session_scope.client_id.clone();
-        let session_id = Some(affinity_key.as_str());
 
-        drop(image_permit.take());
-        // [Rotation] GraceRetry 优先复用上一轮的账号凭据，避免重新选号导致粘性丢失
-        let token_result = if let Some(creds) = retry_credentials.take() {
-            if config.request_type != "image_gen" {
-                let norm_model = crate::proxy::common::model_mapping::normalize_to_standard_id(
-                    &config.final_model,
-                )
-                .unwrap_or_else(|| config.final_model.clone());
-                if let Err(retry_after) = text_scheduler
-                    .acquire_retry_rpm_ticket(
-                        &creds.3,
-                        &norm_model,
-                        std::time::Duration::from_secs(state.request_timeout),
-                    )
-                    .await
-                {
-                    return crate::proxy::handlers::common::build_text_scheduler_saturated_response(
-                        "claude",
-                        mapped_model.as_str(),
-                        &format!(
-                            "All accounts reached text scheduler concurrency/RPM limit. Retry after {}s.",
-                            retry_after
-                        ),
-                        retry_after,
-                    );
-                }
-            }
-            Ok(creds)
-        } else if config.request_type == "image_gen" {
-            match token_manager
-                .get_image_token_scoped(
-                    force_rotate,
-                    session_id,
-                    &config.final_model,
-                    &image_scheduler,
-                    state.request_timeout,
-                    allowed_accounts.as_ref(),
-                )
-                .await
-            {
-                Ok((access_token, project_id, email, account_id, wait_ms, permit)) => {
-                    image_permit = Some(permit);
-                    Ok((access_token, project_id, email, account_id, wait_ms))
-                }
-                Err((_status, err)) => Err(err),
-            }
-        } else {
-            drop(text_permit.take());
-            match crate::proxy::handlers::common::acquire_text_token_and_permit(
-                &token_manager,
-                &text_scheduler,
-                &config.request_type,
-                force_rotate,
-                session_id,
-                &config.final_model,
-                &attempted_accounts,
-                allowed_accounts.as_ref(),
-                state.request_timeout,
-            )
-            .await
-            {
-                Ok((access_token, project_id, email, account_id, wait_ms, permit)) => {
-                    text_permit = Some(permit);
-                    Ok((access_token, project_id, email, account_id, wait_ms))
-                }
-                Err((_status, err, Some(retry_after))) => {
-                    return crate::proxy::handlers::common::build_text_scheduler_saturated_response(
-                        "claude",
-                        mapped_model.as_str(),
-                        &err,
-                        retry_after,
-                    );
-                }
-                Err((_status, err, None)) => Err(err),
-            }
-        };
-
-        let (access_token, project_id, email, account_id, _wait_ms) = match token_result {
-            Ok(t) => t,
-            Err(e) => {
-                if !failure_statuses.is_empty() {
-                    tracing::warn!(
-                        "[{}] All available accounts attempted or exhausted for this request, breaking retry loop to return upstream error",
-                        trace_id
-                    );
-                    break;
-                }
-                let safe_message = if e.contains("invalid_grant") {
-                    "OAuth refresh failed (invalid_grant): refresh_token likely revoked/expired; reauthorize account(s) to restore service.".to_string()
-                } else {
-                    e
-                };
-                let status =
-                    crate::proxy::handlers::common::resolve_token_error_status(&safe_message);
-                crate::proxy::stage_trace::StageTrace::alert_current_error(
-                    "gateway_local",
-                    format!(
-                        "token_unavailable status={} reason={}",
-                        status.as_u16(),
-                        safe_message
-                    ),
-                );
-                return crate::proxy::handlers::common::build_token_error_response(
+        let mut permit = match super::common::acquire_upstream_permit(
+            &state,
+            &config.request_type,
+            &config.final_model,
+        )
+        .await
+        {
+            Ok(permit) => permit,
+            Err(retry_after) => {
+                return super::common::build_scheduler_saturated_response(
                     "claude",
                     mapped_model.as_str(),
-                    None,
-                    &safe_message,
+                    retry_after,
                 );
             }
         };
-
-        let in_flight_guard = Arc::new(token_manager.acquire_in_flight(&account_id));
-
-        last_email = Some(email.clone());
-        info!("✓ Using account: {} (type: {})", email, config.request_type);
-        crate::proxy::stage_trace::StageTrace::mark_current(
-            "account",
-            format!(
-                "account={} type={} wait_ms={} in_flight={}",
-                mask_email(&email),
-                config.request_type,
-                _wait_ms,
-                token_manager.get_in_flight(&account_id)
-            ),
-        );
-
-        if let Some(ref recorder) = upstream_recorder {
-            recorder.0.set_account_id(account_id.clone());
-            recorder.0.set_account_email(email.clone());
-        }
-
-        let mapped_model = token_manager
-            .resolve_dynamic_model_for_account(&account_id, &mapped_model)
-            .await;
 
         // 方案 A：移除后台任务静默降级策略，请求直通客户端指定的模型，与 OpenAI 协议保持一致
         let mut request_with_mapped = request_for_body.clone();
@@ -2240,7 +2058,6 @@ pub async fn handle_messages(
         // 生成 Trace ID (简单用时间戳后缀)
         // let _trace_id = format!("req_{}", chrono::Utc::now().timestamp_subsec_millis());
 
-        let token_obj = token_manager.get_token_by_id(&account_id);
         let (mut gemini_body, transform_timing) = if let Some(body) = degraded_gemini_body.take() {
             (
                 body,
@@ -2250,12 +2067,8 @@ pub async fn handle_messages(
             let (mut b, timing) =
                 match crate::proxy::mappers::claude::transform_claude_request_in_timed(
                     &request_with_mapped,
-                    &project_id,
                     retried_without_thinking,
-                    Some(account_id.as_str()),
                     &store_key,
-                    &affinity_key,
-                    token_obj.as_ref(),
                 ) {
                     Ok((b, timing)) => {
                         debug!(
@@ -2268,12 +2081,11 @@ pub async fn handle_messages(
                     Err(e) => {
                         crate::proxy::stage_trace::StageTrace::alert_current_error(
                             "gateway_local",
-                            format!("transform_error account={} err={}", mask_email(&email), e),
+                            format!("transform_error err={}", e),
                         );
                         let headers = [
                             ("X-Mapped-Model", request_with_mapped.model.as_str()),
                             ("X-Upstream-Model", config.final_model.as_str()),
-                            ("X-Account-Email", email.as_str()),
                         ];
                         return (
                             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2411,48 +2223,6 @@ pub async fn handle_messages(
         } else {
             "generateContent"
         };
-        let query = if actual_stream { Some("alt=sse") } else { None };
-        // [FIX #765/1522] Prepare Robust Beta Headers for Claude models
-        let mut extra_headers = std::collections::HashMap::new();
-        extra_headers.insert("x-session-id".to_string(), client_session_id.clone());
-
-        // 统一合并客户端传入的 anthropic-beta 与官方必需的 beta 声明，确保 1M 上下文、thinking、effort 等新特性透传至上游
-        let mut beta_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        if let Some(client_beta) = headers.get("anthropic-beta").and_then(|v| v.to_str().ok()) {
-            for item in client_beta.split(',') {
-                let trimmed = item.trim();
-                if !trimmed.is_empty() {
-                    beta_set.insert(trimmed.to_string());
-                }
-            }
-        }
-        if mapped_model.to_lowercase().contains("claude") {
-            beta_set.insert("claude-code-20250219".to_string());
-        }
-        if !beta_set.is_empty() {
-            let combined_beta = beta_set.into_iter().collect::<Vec<_>>().join(",");
-            extra_headers.insert("anthropic-beta".to_string(), combined_beta);
-            tracing::debug!(
-                "[{}] Added Comprehensive Beta Headers for Claude model: {:?}",
-                trace_id,
-                extra_headers.get("anthropic-beta")
-            );
-        }
-
-        // [NEW] Inject Beta Headers from Client Adapter
-        if let Some(adapter) = &client_adapter {
-            let mut temp_headers = HeaderMap::new();
-            adapter.inject_beta_headers(&mut temp_headers);
-            for (k, v) in temp_headers {
-                if let Some(name) = k {
-                    if let Ok(v_str) = v.to_str() {
-                        extra_headers.insert(name.to_string(), v_str.to_string());
-                        tracing::debug!("[{}] Added Adapter Header: {}: {}", trace_id, name, v_str);
-                    }
-                }
-            }
-        }
-
         let preceding_turn_anchor = gemini_body
             .get("request")
             .and_then(|r| r.get("contents"))
@@ -2469,172 +2239,31 @@ pub async fn handle_messages(
         crate::proxy::stage_trace::StageTrace::mark_current(
             "upstream_call",
             format!(
-                "attempt={}/{} model={} account={} est_tokens={}",
+                "attempt={}/{} model={} est_tokens={}",
                 attempt + 1,
-                max_attempts,
+                MAX_ATTEMPTS,
                 request_with_mapped.model,
-                mask_email(&email),
                 raw_estimated
             ),
         );
 
-        // 请求级预算硬约束已下沉到 `upstream::client`（谁调谁受约束），此处不再套 timeout。
-        if let Some(ref mut permit) = text_permit {
-            permit.mark_dispatched();
-        }
-        let call_result = match upstream
-            .call_v1_internal_with_headers(
-                method,
-                &access_token,
-                gemini_body.clone(),
-                query,
-                extra_headers.clone(),
-                Some(account_id.as_str()),
-            )
-            .await
-        {
+        permit.mark_dispatched();
+        let call_result = match crate::proxy::upstream::client::call(method, &gemini_body).await {
             Ok(r) => r,
             Err(e) => {
-                last_error = e.clone();
-                // 终态（首字节 / 上传 / 全局预算 / 重放上限）都不是账号故障：
-                // 不冷却、不跨账号重放；判定、状态码与观测统一由 pipeline::terminal 给出。
-                if let Some(handling) = crate::proxy::pipeline::terminal::apply_terminal(
+                crate::proxy::pipeline::terminal::record_call_error(
                     &e,
                     &mut failure_statuses,
                     "claude",
-                    attempt + 1,
-                    max_attempts,
                     upstream_req_start.elapsed().as_secs_f64(),
-                    |err| token_manager.mark_account_transient_failure(&account_id, 30, err),
-                ) {
-                    // 终态都不是账号故障：解绑 / 换号 / 原地重放统一由 pipeline 按调度模式裁决。
-                    // CacheFirst 下文本请求绝不解绑 / 换号；Balance 下传输层断连先原地重连一次。
-                    let terminal_plan = retry_state.plan_terminal(
-                        &account_id,
-                        handling.disposition,
-                        token_manager.get_scheduling_mode().await,
-                        config.request_type != "image_gen",
-                    );
-                    if terminal_plan.abandon_sticky_account {
-                        token_manager.abandon_session(&affinity_key, &account_id);
-                        tracing::debug!(
-                            "Unbound session {} from account {} due to terminal {}",
-                            affinity_key,
-                            email,
-                            handling.terminal.as_str()
-                        );
-                    }
-                    match terminal_plan.next {
-                        crate::proxy::pipeline::TerminalNextStep::Stop => break,
-                        crate::proxy::pipeline::TerminalNextStep::RetrySameAccount => {
-                            tracing::info!(
-                                "Upstream terminal {} on account {} (attempt {}/{}): keeping session {} bound and retrying the same account in-place to preserve KV cache",
-                                handling.terminal.as_str(),
-                                email,
-                                attempt + 1,
-                                max_attempts,
-                                affinity_key
-                            );
-                            retry_credentials = Some((
-                                access_token.clone(),
-                                project_id.clone(),
-                                email.clone(),
-                                account_id.clone(),
-                                0,
-                            ));
-                            continue;
-                        }
-                        crate::proxy::pipeline::TerminalNextStep::Rotate => {}
-                    }
-                    crate::proxy::pipeline::rotation::record_attempted_account(
-                        &mut attempted_accounts,
-                        &account_id,
-                        pool_size,
-                        &mut force_rotate,
-                    );
-                    continue;
-                }
-
-                // [Gateway Self-Answer Guard] 模型不存在 / 无可用账号：网关一手结论，
-                // 不归属任何账号 → 不罚号、不解绑、不轮换。
-                if let Some((status, reason)) =
-                    crate::proxy::common::model_gate::self_answer_disposition(&e)
-                {
-                    failure_statuses.record(status);
-                    last_error = reason.to_string();
-                    break;
-                }
-
-                // 非终态（连接失败 / 调度错误）：按既有策略冷却并换账号。
-                // 状态码与其余三条链路对齐为 502，不再把所有错误都当 504。
-                failure_statuses.record(StatusCode::BAD_GATEWAY);
-                token_manager.mark_account_transient_failure(&account_id, 30, &e);
-                crate::proxy::pipeline::rotation::record_attempted_account(
-                    &mut attempted_accounts,
-                    &account_id,
-                    pool_size,
-                    &mut force_rotate,
                 );
-                debug!(
-                    "Request failed on attempt {}/{}: {}",
-                    attempt + 1,
-                    max_attempts,
-                    e
-                );
-                // 账号轮换：属于调度异常，必须被看到
-                crate::proxy::stage_trace::StageTrace::alert_current(
-                    "account_rotate",
-                    format!(
-                        "from={} attempt={}/{} reason={}",
-                        mask_email(&email),
-                        attempt + 1,
-                        max_attempts,
-                        crate::proxy::upstream::client::strip_internal_markers(&e)
-                    ),
-                );
-                continue;
+                last_error = e;
+                break;
             }
         };
 
         let effective_attempt_start = call_result.effective_attempt_start;
-        let mut fallback_attempts = call_result.fallback_attempts.clone();
-        let fallback_overhead_ms = call_result.fallback_overhead_s() * 1000.0;
-
-        // [NEW] 记录端点降级日志到 debug 文件
-        if call_result.has_fallback() && debug_logger::is_enabled(&debug_cfg) {
-            let fallback_entries: Vec<Value> = call_result
-                .fallback_attempts
-                .iter()
-                .map(|a| {
-                    json!({
-                        "endpoint_url": a.endpoint_url,
-                        "status": a.status,
-                        "error": a.error,
-                    })
-                })
-                .collect();
-            let payload = json!({
-                "kind": "endpoint_fallback",
-                "protocol": "anthropic",
-                "trace_id": trace_id,
-                "original_model": original_requested_model,
-                "mapped_model": request_with_mapped.model,
-                "attempt": attempt,
-                "account": mask_email(&email),
-                "fallback_attempts": fallback_entries,
-            });
-            debug_logger::write_debug_payload(
-                &debug_cfg,
-                Some(&trace_id),
-                "endpoint_fallback",
-                &payload,
-            )
-            .await;
-        }
-
         let response = call_result.response;
-        // [NEW] 提取实际请求的上游端点 URL，用于日志记录和排查
-        let upstream_url = response.url().to_string();
         let status = response.status();
 
         // 成功
@@ -2642,19 +2271,11 @@ pub async fn handle_messages(
             crate::proxy::stage_trace::StageTrace::mark_current(
                 "upstream_ok",
                 format!(
-                    "status={} endpoint={} elapsed={:.1}s",
+                    "status={} elapsed={:.1}s",
                     status.as_u16(),
-                    parse_endpoint_name(&upstream_url),
                     upstream_req_start.elapsed().as_secs_f64()
                 ),
             );
-            let track_image_success = config.request_type == "image_gen";
-            if !track_image_success {
-                token_manager.commit_session(&affinity_key, &account_id);
-                // [智能限流] 请求成功，重置该账号的连续失败计数
-                token_manager.mark_account_success(&account_id);
-            }
-
             // Determine context limit based on model
             let context_limit = crate::proxy::mappers::claude::utils::get_context_limit_for_model(
                 &request_with_mapped.model,
@@ -2670,7 +2291,6 @@ pub async fn handle_messages(
                     "request_type": config.request_type,
                     "attempt": attempt,
                     "status": status.as_u16(),
-                    "upstream_url": upstream_url,
                 });
                 let gemini_stream = debug_logger::wrap_stream_with_debug(
                     Box::pin(response.bytes_stream()),
@@ -2682,13 +2302,8 @@ pub async fn handle_messages(
 
                 // [Auto-Heal] 纯思考空回复流式自愈门禁 (Pipeline First)
                 let auto_heal_ctx = crate::proxy::pipeline::auto_heal::ThinkingAutoHealContext {
-                    upstream: upstream.clone(),
                     method,
-                    access_token: access_token.clone(),
                     original_body: gemini_body.clone(),
-                    query_string: query,
-                    extra_headers: extra_headers.clone(),
-                    account_id: Some(account_id.clone()),
                     trace_id: trace_id.clone(),
                     budget: crate::proxy::pipeline::budget::current(),
                 };
@@ -2697,21 +2312,6 @@ pub async fn handle_messages(
                         Box::pin(gemini_stream),
                         auto_heal_ctx,
                     );
-                let qos_is_thinking =
-                    request_enables_thinking(request.thinking.is_some(), &gemini_body);
-                let qos_tracker =
-                    std::sync::Arc::new(crate::proxy::pipeline::qos::QosAttemptTracker::new(
-                        token_manager.clone(),
-                        account_id.clone(),
-                        Some(affinity_key.clone()),
-                        qos_is_thinking,
-                        Some(raw_estimated as u32),
-                    ));
-                let gemini_stream = crate::proxy::pipeline::qos::wrap_gemini_stream_with_qos_usage(
-                    gemini_stream,
-                    qos_tracker.clone(),
-                );
-
                 let current_message_count = request_with_mapped.messages.len();
 
                 // [FIX #MCP] Extract registered tool names for MCP fuzzy matching
@@ -2723,11 +2323,11 @@ pub async fn handle_messages(
 
                 // [FIX #530/#529/#859] Enhanced Peek logic to handle heartbeats and slow start
                 // We must pre-read until we find a MEANINGFUL content block (like message_start).
-                // If we only get heartbeats (ping) and then the stream dies, we should rotate account.
+                // If we only get heartbeats (ping) and then the stream dies, we must retry instead of returning an empty reply.
                 let mut claude_stream = create_claude_sse_stream_with_anchor(
                     gemini_stream,
                     trace_id.clone(),
-                    email.clone(),
+                    crate::proxy::acp::ACCOUNT.to_string(),
                     Some(store_key.clone()),
                     scaling_enabled,
                     context_limit,
@@ -2747,56 +2347,20 @@ pub async fn handle_messages(
                 // [TTFT 单源] 响应头耗时单独记录；流式发头时 TTFT 未知。
                 headers_ms = effective_attempt_start.elapsed().as_micros() as f64 / 1000.0;
                 if client_wants_stream {
-                    // TTFT 仍记录“响应头到达”用于 X-Timing 头，但**不**作为 QoS 样本：
-                    // QoS 以首个真实数据块为准（见下方 stream 探针），避免把握手时间混入 prefill 基线。
+                    // 首个真实数据块由下方的 stream 探针回填。
                     ttft_ms = crate::proxy::pipeline::stream_peek::TTFT_UNKNOWN_MS;
-                    if let Some(effective_item) =
-                        fallback_attempts.iter_mut().find(|a| a.is_effective)
-                    {
-                        effective_item.duration_s = headers_ms / 1000.0;
-                    }
-                    let attempts_b64 =
-                        crate::proxy::handlers::common::encode_attempts_header(&fallback_attempts);
-                    let _ = crate::proxy::monitor::CURRENT_UPSTREAM_CAPTURE.try_with(|holder| {
-                        holder.set_attempts(fallback_attempts.clone());
-                    });
-                    let in_flight_guard_for_stream = Arc::clone(&in_flight_guard);
-                    let image_permit_for_stream = image_permit.take();
-                    let text_permit_for_stream = text_permit.take();
-                    let track_image_success = config.request_type == "image_gen";
-                    let image_success_manager = token_manager.clone();
-                    let image_success_account = account_id.clone();
-                    let image_success_model = request_with_mapped.model.clone();
                     let stream_mapped =
                         claude_stream.map(move |result| -> Result<Bytes, std::io::Error> {
-                            let _in_flight = &in_flight_guard_for_stream;
-                            let _permit = &image_permit_for_stream;
-                            let _text_permit = &text_permit_for_stream;
-                            match result {
-                                Ok(b) => {
-                                    if track_image_success
-                                        && crate::proxy::pipeline::stream_chunk_has_image_data(&b)
-                                    {
-                                        image_success_manager
-                                            .mark_account_success(&image_success_account);
-                                        image_success_manager.clear_persisted_live_limit(
-                                            &image_success_account,
-                                            Some(&image_success_model),
-                                        );
-                                    }
-                                    Ok(b)
-                                }
-                                Err(e) => {
-                                    Err(std::io::Error::new(std::io::ErrorKind::ConnectionReset, e))
-                                }
-                            }
+                            // 许可随流一起释放，流未结束前始终占用并发名额
+                            let _permit = &permit;
+                            result.map_err(|e| {
+                                std::io::Error::new(std::io::ErrorKind::ConnectionReset, e)
+                            })
                         });
 
-                    // [QoS] 以首个真实数据块触发 Phase 1，流尾 usageMetadata 完成 Phase 2 核销
                     let ttft_seen = std::sync::Arc::new(std::sync::OnceLock::<f64>::new());
                     let ttft_seen_cb = ttft_seen.clone();
                     let ttft_probe_start = effective_attempt_start;
-                    let qos_tracker_cb = qos_tracker.clone();
                     let stream_mapped =
                         crate::proxy::pipeline::stream_peek::wrap_stream_with_ttft_probe(
                             stream_mapped,
@@ -2809,7 +2373,6 @@ pub async fn handle_messages(
                             },
                             move |ttft| {
                                 let _ = ttft_seen_cb.set(ttft);
-                                qos_tracker_cb.on_first_byte(ttft);
                             },
                         );
 
@@ -2820,7 +2383,6 @@ pub async fn handle_messages(
                         .header(header::CONNECTION, "keep-alive")
                         .header("request-id", format!("req_{}", trace_id))
                         .header("X-Accel-Buffering", "no")
-                        .header("X-Account-Email", &email)
                         .header("X-Mapped-Model", &request_with_mapped.model)
                         .header("X-Upstream-Model", config.final_model.as_str())
                         .header("X-Session-Id", &client_session_id)
@@ -2833,8 +2395,6 @@ pub async fn handle_messages(
                                 think_fill_ms,
                                 ttft_ms,
                                 headers_ms,
-                                fallback_overhead_ms,
-                                attempts_b64.as_deref().unwrap_or(""),
                             ),
                             crate::proxy::pipeline::timing::StreamTtftCapture(ttft_seen.clone()),
                         )
@@ -2843,7 +2403,7 @@ pub async fn handle_messages(
                 }
 
                 let mut first_data_chunk = None;
-                let mut retry_this_account = false;
+                let mut retry_peek = false;
 
                 // [Pipeline StreamPeek] 非流式请求必须在返回前拿到首个数据块：
                 // 统一由 pipeline::stream_peek 执行（心跳跳过 / 错误事件识别 / 分档表唯一实现）。
@@ -2872,24 +2432,14 @@ pub async fn handle_messages(
                 {
                     crate::proxy::pipeline::stream_peek::PeekOutcome::Data { bytes, .. } => {
                         ttft_ms = effective_attempt_start.elapsed().as_micros() as f64 / 1000.0;
-                        qos_tracker.on_first_byte(ttft_ms);
-                        if let Some(effective_item) =
-                            fallback_attempts.iter_mut().find(|a| a.is_effective)
-                        {
-                            effective_item.duration_s = ttft_ms / 1000.0;
-                        }
-                        let _ =
-                            crate::proxy::monitor::CURRENT_UPSTREAM_CAPTURE.try_with(|holder| {
-                                holder.set_attempts(fallback_attempts.clone());
-                            });
                         first_data_chunk = Some(bytes);
                     }
                     crate::proxy::pipeline::stream_peek::PeekOutcome::Timeout {
                         budget_secs,
                         ..
                     } => {
-                        // 首包预算耗尽 = 上游排队 / 大上下文 prefill 慢，**不是账号故障**：
-                        // 不跨账号重放（换号只会把同一份 body 从头 prefill 一遍），直接 504。
+                        // 首包预算耗尽 = 上游排队 / 大上下文 prefill 慢：
+                        // 重发只会把同一份 body 从头 prefill 一遍，直接 504。
                         last_error = format!("Timeout waiting for first data ({}s)", budget_secs);
                         crate::proxy::pipeline::terminal::record_first_byte_timeout(
                             "claude",
@@ -2900,22 +2450,21 @@ pub async fn handle_messages(
                     }
                     crate::proxy::pipeline::stream_peek::PeekOutcome::ErrorEvent { .. } => {
                         last_error = "Error event during peek".to_string();
-                        retry_this_account = true;
+                        retry_peek = true;
                     }
                     crate::proxy::pipeline::stream_peek::PeekOutcome::StreamError {
                         error, ..
                     } => {
                         last_error = format!("Stream error during peek: {}", error);
-                        retry_this_account = true;
+                        retry_peek = true;
                     }
                     crate::proxy::pipeline::stream_peek::PeekOutcome::Eof { .. } => {
                         last_error = "Empty response stream during peek".to_string();
-                        retry_this_account = true;
+                        retry_peek = true;
                     }
                 }
 
-                if retry_this_account {
-                    force_rotate = true;
+                if retry_peek {
                     continue;
                 }
 
@@ -2940,15 +2489,10 @@ pub async fn handle_messages(
                         match collect_stream_to_json(Box::pin(combined_stream)).await {
                             Ok(full_response) => {
                                 info!("[{}] ✓ Stream collected and converted to JSON", trace_id);
-                                let attempts_b64 =
-                                    crate::proxy::handlers::common::encode_attempts_header(
-                                        &fallback_attempts,
-                                    );
                                 return Response::builder()
                                     .status(StatusCode::OK)
                                     .header(header::CONTENT_TYPE, "application/json")
                                     .header("request-id", format!("req_{}", trace_id))
-                                    .header("X-Account-Email", &email)
                                     .header("X-Mapped-Model", &request_with_mapped.model)
                                     .header("X-Upstream-Model", config.final_model.as_str())
                                     .header("X-Session-Id", &client_session_id)
@@ -2960,8 +2504,6 @@ pub async fn handle_messages(
                                         think_fill_ms,
                                         ttft_ms,
                                         headers_ms,
-                                        fallback_overhead_ms,
-                                        attempts_b64.as_deref().unwrap_or(""),
                                     ))
                                     .body(Body::from(
                                         serde_json::to_string(&full_response).unwrap(),
@@ -2970,12 +2512,11 @@ pub async fn handle_messages(
                             }
                             Err(e) => {
                                 tracing::warn!(
-                                        "[{}] Stream collection error (possibly upstream interrupted): {}, retrying with another account...",
+                                        "[{}] Stream collection error (possibly upstream interrupted): {}, retrying...",
                                         trace_id,
                                         e
                                     );
                                 last_error = format!("Stream collection error: {}", e);
-                                force_rotate = true;
                                 continue;
                             }
                         }
@@ -2997,7 +2538,6 @@ pub async fn handle_messages(
                     Err(e) => {
                         return (
                             StatusCode::BAD_GATEWAY,
-                            [("X-Account-Email", email.as_str())],
                             format!("Failed to read body: {}", e),
                         )
                             .into_response()
@@ -3012,27 +2552,13 @@ pub async fn handle_messages(
                 let gemini_resp: Value = match serde_json::from_slice(&bytes) {
                     Ok(v) => v,
                     Err(e) => {
-                        return (
-                            StatusCode::BAD_GATEWAY,
-                            [("X-Account-Email", email.as_str())],
-                            format!("Parse error: {}", e),
-                        )
+                        return (StatusCode::BAD_GATEWAY, format!("Parse error: {}", e))
                             .into_response()
                     }
                 };
 
                 // 解包 response 字段（v1internal 格式）
                 let raw = gemini_resp.get("response").unwrap_or(&gemini_resp);
-                let track_image_success = config.request_type == "image_gen";
-                if track_image_success
-                    && crate::proxy::pipeline::response_has_inline_image_data(raw)
-                {
-                    token_manager.commit_session(&affinity_key, &account_id);
-                    token_manager.mark_account_success(&account_id);
-                    token_manager
-                        .clear_persisted_live_limit(&account_id, Some(&request_with_mapped.model));
-                }
-
                 // 转换为 Gemini Response 结构
                 let gemini_response: crate::proxy::mappers::claude::models::GeminiResponse =
                     match serde_json::from_value(raw.clone()) {
@@ -3040,7 +2566,6 @@ pub async fn handle_messages(
                         Err(e) => {
                             return (
                                 StatusCode::INTERNAL_SERVER_ERROR,
-                                [("X-Account-Email", email.as_str())],
                                 format!("Convert error: {}", e),
                             )
                                 .into_response()
@@ -3076,7 +2601,6 @@ pub async fn handle_messages(
                     Err(e) => {
                         return (
                             StatusCode::INTERNAL_SERVER_ERROR,
-                            [("X-Account-Email", email.as_str())],
                             format!("Transform error: {}", e),
                         )
                             .into_response()
@@ -3100,22 +2624,10 @@ pub async fn handle_messages(
                     cache_info
                 );
 
-                // QoS/TTFT 已由 peek 在首个数据块上报；这里不能再用“整条响应完成时间”覆盖
-                if let Some(effective_item) = fallback_attempts.iter_mut().find(|a| a.is_effective)
-                {
-                    effective_item.duration_s = ttft_ms / 1000.0;
-                }
-                let attempts_b64 =
-                    crate::proxy::handlers::common::encode_attempts_header(&fallback_attempts);
-                let _ = crate::proxy::monitor::CURRENT_UPSTREAM_CAPTURE.try_with(|holder| {
-                    holder.set_attempts(fallback_attempts.clone());
-                });
-
                 return Response::builder()
                     .status(StatusCode::OK)
                     .header(header::CONTENT_TYPE, "application/json")
                     .header("request-id", format!("req_{}", trace_id))
-                    .header("X-Account-Email", &email)
                     .header("X-Mapped-Model", &request_with_mapped.model)
                     .header("X-Upstream-Model", config.final_model.as_str())
                     .header("X-Session-Id", &client_session_id)
@@ -3126,8 +2638,6 @@ pub async fn handle_messages(
                         think_fill_ms,
                         ttft_ms,
                         headers_ms,
-                        fallback_overhead_ms,
-                        attempts_b64.as_deref().unwrap_or(""),
                     ))
                     .body(Body::from(
                         serde_json::to_string(&claude_response).unwrap_or_default(),
@@ -3162,8 +2672,6 @@ pub async fn handle_messages(
                 "request_type": config.request_type,
                 "attempt": attempt,
                 "status": status_code,
-                "upstream_url": upstream_url,
-                "account": mask_email(&email),
                 "error_text": error_text,
             });
             debug_logger::write_debug_payload(
@@ -3183,49 +2691,21 @@ pub async fn handle_messages(
         );
 
         if classification.is_model_not_found() {
-            // [Pipeline Policy] UA 门禁短路 + 单模型临时熔断 + 是否换号的决策统一由 policy 承担
-            let custom_ua = state.upstream.get_user_agent_override().await;
-            let can_rotate = crate::proxy::pipeline::policy::apply_model_not_found_with_ua(
-                &request_with_mapped.model,
-                status_code,
-                &error_text,
-                custom_ua.as_deref(),
-                attempt,
-                pool_size,
-                || {
-                    token_manager.mark_model_unsupported(
-                        &account_id,
-                        &request_with_mapped.model,
-                        Some(900),
-                    )
-                },
-            );
-
-            if can_rotate {
-                token_manager.abandon_session(&affinity_key, &account_id);
-                tracing::warn!(
-                    "[{}] 上游报错模型不可用 (HTTP {})，已标记账号 {} 对模型 [{}] 临时熔断，继续换号重试 ({}/{})...",
-                    trace_id, status_code, email, request_with_mapped.model, attempt, pool_size
-                );
-                force_rotate = true;
-                continue;
-            }
-
             tracing::warn!(
-                "[{}] Pipeline: Target model [{}] not found on upstream (HTTP {}). Pool exhausted without account-level lockout.",
-                trace_id, request_with_mapped.model, status_code
+                "[{}] Target model [{}] not found on upstream (HTTP {})",
+                trace_id,
+                request_with_mapped.model,
+                status_code
             );
-            let dual_err = crate::proxy::handlers::common::build_dual_track_error_with_ua(
+            let dual_err = crate::proxy::handlers::common::build_dual_track_error(
                 "claude",
                 status_code,
                 &request_with_mapped.model,
                 &error_text,
-                custom_ua.as_deref(),
             );
             return (
                 StatusCode::from_u16(status_code).unwrap_or(StatusCode::NOT_FOUND),
                 [
-                    ("X-Account-Email", email.as_str()),
                     ("X-Mapped-Model", request_with_mapped.model.as_str()),
                     ("X-Upstream-Model", config.final_model.as_str()),
                 ],
@@ -3234,24 +2714,8 @@ pub async fn handle_messages(
                 .into_response();
         }
 
-        if classification.should_lock_account_on_attempt(
-            status_code,
-            &error_text,
-            retry_after.as_deref(),
-            attempt,
-        ) {
-            token_manager
-                .mark_rate_limited_async_baseline(
-                    &email,
-                    status_code,
-                    retry_after.as_deref(),
-                    &error_text,
-                    Some(&request_with_mapped.model),
-                )
-                .await;
-        }
         // [Pipeline Auto-Heal] 503 过载 / 400 tool_choice 冲突 / 400 损坏图片：
-        // 三者均是对已转出的 Gemini 报文的原地修复，统一在同账号重试（换号只会重蹈覆车）。
+        // 三者均是对已转出的 Gemini 报文的原地修复，修复后立即重发，不占用重试次数。
         if let Some(heal) = crate::proxy::pipeline::try_auto_heal(
             &classification,
             status_code,
@@ -3260,13 +2724,10 @@ pub async fn handle_messages(
             &mut degraded_gemini_body,
             &mut heal_flags,
         ) {
-            force_rotate = false;
+            used_attempts -= 1;
             crate::proxy::stage_trace::StageTrace::alert_current(
                 "self_heal",
-                format!(
-                    "protocol=claude kind={} status={} account={}",
-                    heal.kind, status_code, email
-                ),
+                format!("protocol=claude kind={} status={}", heal.kind, status_code),
             );
             tokio::time::sleep(std::time::Duration::from_millis(heal.delay_ms)).await;
             continue;
@@ -3302,19 +2763,9 @@ pub async fn handle_messages(
                 request_for_body.model = m;
             }
 
-            // [FIX] 强制重试：因为已经清理了 thinking block，所以这是一个新的、可以重试的请求
-            // 不要使用 determine_retry_strategy，因为它会因为 retried_without_thinking=true 而返回 NoRetry
-            if apply_retry_strategy(
-                RetryStrategy::FixedDelay(Duration::from_millis(200)),
-                attempt,
-                max_attempts,
-                status_code,
-                &trace_id,
-            )
-            .await
-            {
-                continue;
-            }
+            used_attempts -= 1;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            continue;
         } else if classification.is_thought_signature_error() {
             tracing::warn!(
                 "[{}] Thinking signature error persisted after purge. Terminating retry loop.",
@@ -3322,81 +2773,16 @@ pub async fn handle_messages(
             );
         }
 
-        // 5. 统一处理所有可重试错误
-        // [REMOVED] 不再特殊处理 QUOTA_EXHAUSTED,允许账号轮换
-        // 原逻辑会在第一个账号配额耗尽时直接返回,导致"平衡"模式无法切换账号
-
-        // [FIX] 403 时设置 is_forbidden 状态，避免账号被重复选中
-        if status_code == 403 {
-            // 地区不支持或端点级/内部网关型 403（如 Sandbox ÜberProxy Lockdown）与账号状态无关，严禁标记账号或模型冻结
-            if crate::models::account::is_non_account_403_error(&error_text) {
-                tracing::warn!(
-                    "[Claude] 403 detected on account {} but identified as non-account error (location/endpoint), skipping forbidden mark",
-                    email
-                );
-            } else if error_text.contains("VALIDATION_REQUIRED")
-                || error_text.contains("verify your account")
-                || error_text.contains("validation_url")
-            {
-                tracing::warn!(
-                    "[Claude] VALIDATION_REQUIRED detected on account {}, temporarily blocking",
-                    email
-                );
-                let block_minutes = 10i64;
-                let block_until = chrono::Utc::now().timestamp() + (block_minutes * 60);
-                if let Err(e) = token_manager
-                    .set_validation_block_public(&account_id, block_until, &error_text)
-                    .await
-                {
-                    tracing::error!("Failed to set validation block: {}", e);
-                }
-            } else {
-                // 设置 is_forbidden 状态（同时传入请求模型与映射模型，彻底消除动态改写盲区）
-                if let Err(e) = token_manager
-                    .set_forbidden_with_models(
-                        &account_id,
-                        &error_text,
-                        Some(&config.final_model),
-                        Some(&mapped_model),
-                    )
-                    .await
-                {
-                    tracing::error!("Failed to set forbidden status for {}: {}", email, e);
-                } else {
-                    tracing::warn!("[Claude] Account {} marked as forbidden due to 403", email);
-                }
-            }
-        }
-
-        // [FIX session-1M / #4024] 上游按 sessionId 在服务端累计会话输入，长工具循环会把累计推过 1M，
-        // 之后该 sessionId 的所有请求都 400 "input token count exceeds ... 1048576"。
-        // 1. 优先仅对 sessionId 升代并在同账号重试 1 次，化解假性会话累计超限；
-        // 2. 若仍 400 且当前是 `/compact` 压缩摘要请求，按报错实际超限比例渐进裁剪历史（保住 `/compact` 逃生通道）；
-        // 3. 非压缩请求直接落入 400 终态返回 Anthropic 标准 "prompt is too long" 错误，触发客户端自动压缩。
+        // [#4024] 输入超过模型上下文上限：
+        // 1. `/compact` 压缩摘要请求按报错的实际超限比例渐进裁剪历史（保住 `/compact` 逃生通道）；
+        // 2. 其余请求返回 Anthropic 标准 "prompt is too long" 错误，触发客户端自动压缩。
         if crate::proxy::pipeline::UpstreamClassification::is_input_token_limit_exceeded(
             status_code,
             &error_text,
         ) {
             let current_est = crate::proxy::pipeline::estimate_tokens(&gemini_body);
             last_estimated_input = Some(current_est as u64);
-            if !heal_flags.retried_session_token_limit_bump {
-                heal_flags.retried_session_token_limit_bump = true;
-                let generation =
-                    crate::proxy::common::session::bump_session(&account_id, &store_key);
-                tracing::warn!(
-                    "[Claude] Upstream session token accumulation exceeded 1M on account {}. sessionId bumped to generation {}, retrying once on same account.",
-                    email, generation
-                );
-                force_rotate = false;
-                retry_credentials = Some((
-                    access_token.clone(),
-                    project_id.clone(),
-                    email.clone(),
-                    account_id.clone(),
-                    0,
-                ));
-                continue;
-            } else if is_compaction_request && !heal_flags.retried_compaction_trimmed {
+            if is_compaction_request && !heal_flags.retried_compaction_trimmed {
                 heal_flags.retried_compaction_trimmed = true;
                 let parsed_limit = crate::proxy::handlers::common::parse_token_limit_error(
                     status_code,
@@ -3412,137 +2798,49 @@ pub async fn handle_messages(
                     target_budget,
                 ) {
                     tracing::warn!(
-                        "[{}] [Claude-Compaction] Trimmed compaction payload from ~{} tokens toward {} budget after upstream 400 token limit; retrying once on same account.",
+                        "[{}] [Claude-Compaction] Trimmed compaction payload from ~{} tokens toward {} budget after upstream 400 token limit; retrying once.",
                         trace_id,
                         current_est,
                         target_budget
                     );
                     degraded_gemini_body = Some(gemini_body);
-                    force_rotate = false;
-                    retry_credentials = Some((
-                        access_token.clone(),
-                        project_id.clone(),
-                        email.clone(),
-                        account_id.clone(),
-                        0,
-                    ));
+                    used_attempts -= 1;
                     continue;
                 }
             }
             tracing::warn!(
-                "[{}] [Claude] Single-request token limit exceeded persisted after session bump (is_compaction={}); returning normalized prompt_too_long 400.",
+                "[{}] [Claude] Token limit exceeded (is_compaction={}); returning normalized prompt_too_long 400.",
                 trace_id,
                 is_compaction_request
             );
         }
 
-        let sticky_cfg = token_manager.get_sticky_config().await;
-        let allow_grace =
-            crate::proxy::pipeline::rotation::scheduling_allows_grace(sticky_cfg.mode, pool_size);
-        let http_plan = retry_state.plan_http_retry(
-            &account_id,
+        if crate::proxy::pipeline::retry::wait_before_retry(
             status_code,
             &error_text,
-            retry_after.as_deref(),
-            retried_without_thinking,
             attempt,
-            pool_size,
-            sticky_cfg.mode,
-            config.request_type != "image_gen",
-            sticky_cfg.max_wait_seconds,
-            allow_grace,
-            &classification,
-        );
-
-        if http_plan.abandon_sticky_account {
-            token_manager.abandon_session(&affinity_key, &account_id);
-            debug!(
-                "[{}] Unbound session {} from account {} due to status {}",
-                trace_id, affinity_key, email, status_code
-            );
-        }
-
-        // 执行退避
-        if apply_retry_strategy(
-            http_plan.strategy.clone(),
-            attempt,
-            max_attempts,
-            status_code,
             &trace_id,
         )
         .await
         {
-            match http_plan.next {
-                crate::proxy::pipeline::TerminalNextStep::RetrySameAccount => {
-                    debug!(
-                        "[{}] Keeping same account {} for status {} (CacheFirst/Grace in-place retry)",
-                        trace_id, email, status_code
-                    );
-                    force_rotate = false;
-                    retry_credentials = Some((
-                        access_token.clone(),
-                        project_id.clone(),
-                        email.clone(),
-                        account_id.clone(),
-                        0,
-                    ));
-                }
-                crate::proxy::pipeline::TerminalNextStep::Rotate => {
-                    crate::proxy::pipeline::rotation::record_attempted_account(
-                        &mut attempted_accounts,
-                        &account_id,
-                        pool_size,
-                        &mut force_rotate,
-                    );
-                }
-                crate::proxy::pipeline::TerminalNextStep::Stop => break,
-            }
             continue;
-        } else {
-            // 不可重试的错误，直接返回双轨制友好报文；端点级 403 与账号无关，保留现有粘性会话
-            if classification.abandons_sticky_account()
-                && !(status_code == 403
-                    && crate::models::account::is_non_account_endpoint_forbidden(&error_text))
-            {
-                token_manager.abandon_session(&affinity_key, &account_id);
-                tracing::debug!(
-                    "[Claude] Unbound session {} from account {} due to non-retryable error (status {})",
-                    affinity_key, email, status_code
-                );
-            }
-            error!(
-                "[{}] Non-retryable error {}: {}",
-                trace_id, status_code, error_text
-            );
-            let response_status = normalize_claude_error_status(status_code);
-            let headers = crate::proxy::handlers::common::build_token_error_headers_for_protocol(
-                "claude",
-                Some(request_with_mapped.model.as_str()),
-                Some(email.as_str()),
-                &error_text,
-            );
-            let dual_err = crate::proxy::handlers::common::build_dual_track_error_with_estimate(
-                "claude",
-                response_status.as_u16(),
-                &request_with_mapped.model,
-                &error_text,
-                last_estimated_input,
-            );
-            return (response_status, headers, Json(dual_err)).into_response();
         }
+        error!(
+            "[{}] Giving up after status {}: {}",
+            trace_id, status_code, error_text
+        );
+        break;
     }
 
-    // 所有尝试均失败：仅当全部结构化失败状态均为 429 时返回 429，一旦包含网络/看门狗超时则降级为 504/502/503
     let final_status = failure_statuses.final_status();
     let response_status = crate::proxy::pipeline::terminal::protocol_error_status(
         "claude",
         final_status.as_u16(),
         &last_error,
     );
-    let headers = crate::proxy::handlers::common::build_token_error_headers_for_protocol(
+    let headers = crate::proxy::handlers::common::build_error_headers(
         "claude",
         last_mapped_model.as_deref(),
-        last_email.as_deref(),
         &last_error,
     );
     let model_str = last_mapped_model.as_deref().unwrap_or("unknown");
@@ -3564,7 +2862,7 @@ pub async fn handle_list_models(
         axum::extract::Extension<crate::proxy::middleware::auth::UserTokenIdentity>,
     >,
 ) -> impl IntoResponse {
-    let entries = crate::proxy::handlers::common::collect_model_list_entries_scoped(
+    let entries = crate::proxy::handlers::common::collect_model_list_entries(
         &state,
         user_identity.as_ref().map(|e| &e.0),
     )
@@ -3586,17 +2884,12 @@ pub async fn handle_retrieve_model(
         axum::extract::Extension<crate::proxy::middleware::auth::UserTokenIdentity>,
     >,
 ) -> impl IntoResponse {
-    use crate::proxy::common::model_mapping::{
-        find_dynamic_model, get_all_dynamic_models_metadata,
-    };
-
     // [MODEL GATE] GET /v1/models/claude/:model 探测端点同样接入门禁（含已下线模型族 404）
-    let gated_model = match crate::proxy::handlers::common::enforce_model_gate_scoped(
+    let gated_model = match crate::proxy::handlers::common::enforce_model_gate(
         &state,
         Some(model.as_str()),
         "claude",
         None,
-        user_identity.as_ref().and_then(|id| id.allowed_accounts()),
     )
     .await
     {
@@ -3613,43 +2906,14 @@ pub async fn handle_retrieve_model(
         return rejection;
     }
 
-    let only_raw = *state.only_raw_quota_models.read().await;
-    if let Some(matched_id) = find_dynamic_model(
-        &state.custom_mapping,
-        Some(&state.token_manager),
-        only_raw,
-        &model,
-    )
-    .await
+    if let Some(entry) = crate::proxy::handlers::common::find_model_list_entry(&state, &model).await
     {
-        let metadata_map = get_all_dynamic_models_metadata(
-            &state.custom_mapping,
-            Some(&state.token_manager),
-            only_raw,
-        )
-        .await;
-
-        let (fallback_ctx, fallback_out) =
-            crate::proxy::handlers::openai::resolve_model_token_limits(&matched_id);
-        let meta = metadata_map
-            .get(&matched_id)
-            .or_else(|| metadata_map.get(&matched_id.to_lowercase()));
-        let display_name = meta
-            .and_then(|m| m.display_name.clone())
-            .unwrap_or_else(|| matched_id.clone());
-        let ctx_len = meta
-            .and_then(|m| m.max_tokens)
-            .map(|v| v as i64)
-            .unwrap_or(fallback_ctx);
-        let out_len = meta
-            .and_then(|m| m.max_output_tokens)
-            .map(|v| v as i64)
-            .unwrap_or(fallback_out);
-
+        let ctx_len = entry.context_limit;
+        let out_len = entry.output_limit;
         let mut obj = json!({
             "type": "model",
-            "id": matched_id.clone(),
-            "display_name": display_name,
+            "id": entry.id,
+            "display_name": entry.display_name.as_ref().unwrap_or(&entry.id),
             "created_at": "2024-10-22T00:00:00Z",
             "context_length": ctx_len,
             "max_context_length": ctx_len,
@@ -3662,7 +2926,7 @@ pub async fn handle_retrieve_model(
             "output_token_limit": out_len,
         });
 
-        if let Some(m) = meta {
+        if let Some(m) = entry.metadata {
             if let Ok(serde_json::Value::Object(map)) = serde_json::to_value(m) {
                 if let Some(target) = obj.as_object_mut() {
                     for (k, v) in map {
@@ -3793,13 +3057,7 @@ pub async fn handle_count_tokens(
         crate::proxy::thinking_store::ThinkingStore::global(),
     );
 
-    (
-        [("X-Account-Email", "offline-estimate")],
-        Json(json!({
-            "input_tokens": input_tokens
-        })),
-    )
-        .into_response()
+    Json(json!({ "input_tokens": input_tokens })).into_response()
 }
 
 #[cfg(test)]
@@ -3840,33 +3098,33 @@ mod opus_variant_tests {
 
 #[cfg(test)]
 mod claude_error_normalization_tests {
-    use super::*;
+    use crate::proxy::pipeline::terminal::protocol_status;
     use axum::http::StatusCode;
 
     #[test]
     fn test_normalize_claude_error_status_mappings() {
         // 529 必须映射为 429，防止触发 Claude Code PB(an) 过载降级与 10~30 分钟冷却
         assert_eq!(
-            normalize_claude_error_status(529),
+            protocol_status("claude", 529),
             StatusCode::TOO_MANY_REQUESTS
         );
         // 403 必须映射为 503，防止 Claude Code 客户端误判为 Session 失效并弹出登录页
         assert_eq!(
-            normalize_claude_error_status(403),
+            protocol_status("claude", 403),
             StatusCode::SERVICE_UNAVAILABLE
         );
         // 其余常见状态码保持原样透传
         assert_eq!(
-            normalize_claude_error_status(429),
+            protocol_status("claude", 429),
             StatusCode::TOO_MANY_REQUESTS
         );
-        assert_eq!(normalize_claude_error_status(400), StatusCode::BAD_REQUEST);
+        assert_eq!(protocol_status("claude", 400), StatusCode::BAD_REQUEST);
         assert_eq!(
-            normalize_claude_error_status(500),
+            protocol_status("claude", 500),
             StatusCode::INTERNAL_SERVER_ERROR
         );
         assert_eq!(
-            normalize_claude_error_status(503),
+            protocol_status("claude", 503),
             StatusCode::SERVICE_UNAVAILABLE
         );
     }
@@ -3890,20 +3148,15 @@ mod claude_error_normalization_tests {
     #[test]
     fn test_claude_error_headers_clamp_extreme_quota_delay() {
         // 模拟上游返回 5360s 超大重试延迟（避免客户端计算出 1h 29m 20s）
-        let headers = crate::proxy::handlers::common::build_token_error_headers_for_protocol(
+        let headers = crate::proxy::handlers::common::build_error_headers(
             "claude",
             Some("claude-3-7-sonnet"),
-            Some("test@example.com"),
             "Resource has been exhausted (e.g. check quota). Wait 5360s.",
         );
 
         assert_eq!(
             headers.get("x-mapped-model").unwrap().to_str().unwrap(),
             "claude-3-7-sonnet"
-        );
-        assert_eq!(
-            headers.get("x-account-email").unwrap().to_str().unwrap(),
-            "test@example.com"
         );
         // Retry-After 必须被收敛至 safe 范围 (<= 12s)
         let retry_after = headers
@@ -3925,7 +3178,7 @@ mod claude_error_normalization_tests {
     fn test_global_budget_bounds_peek_timeout() {
         // 验证全局预算对单次 peek 超时进行刚性约束，杜绝突破客户端 300s 看门狗
         let base_peek_compaction =
-            crate::proxy::handlers::common::calculate_adaptive_peek_timeout(true, false, None);
+            crate::proxy::pipeline::stream_peek::peek_budget_secs(true, false, false, None);
         assert_eq!(base_peek_compaction, 180);
 
         // 当全局预算仅剩 40s 时，单次 peek 必须被安全收敛至 38s
@@ -3943,7 +3196,7 @@ mod claude_error_normalization_tests {
     #[test]
     fn test_normalize_claude_error_status_gateway_timeout() {
         assert_eq!(
-            normalize_claude_error_status(504),
+            crate::proxy::pipeline::terminal::protocol_status("claude", 504),
             StatusCode::GATEWAY_TIMEOUT
         );
         let err_json = crate::proxy::handlers::common::build_dual_track_error(
@@ -4134,17 +3387,6 @@ fn extract_last_user_message_for_detection(request: &ClaudeRequest) -> Option<St
                 Some(content)
             }
         })
-}
-
-#[allow(dead_code)]
-/// 后台任务不再返回固定虚拟 ID：一律由 `model_gate::pick_background_model_from_pool`
-/// 在运行时从“当前号池最新 flash-low → 无后缀 flash”动态推导，避免硬编码模型下线即失效。
-fn select_background_model(
-    task_type: BackgroundTaskType,
-    token_manager: &crate::proxy::TokenManager,
-) -> Option<String> {
-    let _ = task_type;
-    crate::proxy::common::model_gate::pick_background_model_from_pool(token_manager)
 }
 
 // ===== [Issue #467 Fix] Warmup 请求拦截 =====
@@ -5899,39 +5141,8 @@ mod warmup_tests {
     }
 
     #[tokio::test]
-    async fn handle_count_tokens_tags_response_as_offline_estimate() {
-        let state = crate::proxy::server::admin_parity_tests::build_test_app_state(
-            std::env::temp_dir().join(format!("count-tokens-state-{}", uuid::Uuid::new_v4())),
-        );
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-session-id",
-            format!("count-tokens-header-{}", uuid::Uuid::new_v4())
-                .parse()
-                .unwrap(),
-        );
-        let resp = super::handle_count_tokens(
-            axum::extract::State(state),
-            headers,
-            None,
-            Json(json!({
-                "model": "claude-sonnet-4-5",
-                "messages": [{ "role": "user", "content": "hello" }]
-            })),
-        )
-        .await;
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(
-            resp.headers()
-                .get("X-Account-Email")
-                .and_then(|v| v.to_str().ok()),
-            Some("offline-estimate")
-        );
-    }
-
-    #[tokio::test]
     async fn handle_count_tokens_enforces_token_model_access_through_custom_mapping() {
-        use crate::models::account::{ModelAccessMode, ModelAccessRule};
+        use crate::models::model_access::{ModelAccessMode, ModelAccessRule};
         use crate::proxy::middleware::auth::UserTokenIdentity;
 
         let state = crate::proxy::server::admin_parity_tests::build_test_app_state(
@@ -5952,7 +5163,6 @@ mod warmup_tests {
             token_id: "tok-acl".into(),
             token: "sk-acl".into(),
             username: "alice".into(),
-            allowed_account_ids: None,
             model_access: Some(ModelAccessRule {
                 mode: ModelAccessMode::Deny,
                 patterns: vec!["*gemini*".into()],

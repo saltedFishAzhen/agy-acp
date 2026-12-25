@@ -16,8 +16,9 @@ pub mod inbound;
 #[cfg(test)]
 mod official_alignment_tests;
 pub mod policy;
-pub mod qos;
-pub mod rotation;
+#[cfg(test)]
+mod prompt_rewrite_tests;
+pub mod retry;
 pub mod safety;
 pub mod stream_lifecycle;
 pub mod stream_peek;
@@ -33,9 +34,8 @@ pub use budget::{
     clamp_budget_secs, clamp_secs, current, current_deadline, deadline_now,
     effective_first_byte_caps_for, effective_gateway_budget_secs_for,
     env_gateway_request_budget_secs, estimated_tokens, exhausted, gateway_request_budget_secs,
-    register_upstream_call, remaining_secs, scope_optional, set_estimated_tokens, RequestContext,
+    remaining_secs, scope_optional, set_estimated_tokens, RequestContext,
     DEFAULT_GATEWAY_REQUEST_BUDGET_SECS, MAX_EXTENDED_GATEWAY_REQUEST_BUDGET_SECS,
-    MAX_LARGE_BODY_UPSTREAM_CALLS, REPLAY_GUARD_BODY_BYTES,
 };
 pub use estimator::{estimate_tokens, PipelineTokenEstimator};
 pub use image::{
@@ -50,26 +50,13 @@ pub use inbound::{
     ClientThinkingSwitch, GeminiThinkingFields, InboundThinkingPipeline, ResolvedThinkingIntent,
 };
 pub use policy::UpstreamClassification;
-pub use qos::{wrap_gemini_stream_with_qos_usage, QosAttemptTracker};
-pub use rotation::{
-    apply_retry_strategy, calculate_max_retry_attempts, clamp_retry_after_for_claude,
-    decide_rotation, determine_retry_strategy, determine_retry_strategy_adaptive,
-    determine_retry_strategy_with_grace, extract_retry_after_seconds, is_model_not_found_error,
-    next_rotation_attempt, scheduling_allows_grace, should_rotate_account, HttpRetryPlan,
-    RequestRetryState, RetryStrategy, RotationDecision,
-};
 pub use safety::{
     extract_prompt_block_reason, is_prompt_block_reason, is_safety_rejection_finish_reason,
     GeminiSafetyRejection, SafetyRejectionSource, SAFETY_REJECTION_FINISH_REASONS,
 };
 pub use stream_lifecycle::{run_stream_lifecycle, ProtocolStreamHandler, StreamLifecycleConfig};
 pub use stream_peek::{
-    has_anthropic_error_event, has_openai_error_event, peek_budget_secs, peek_first_data,
-    wrap_stream_with_ttft_probe, PeekOutcome,
-};
-pub use terminal::{
-    apply_terminal, classify as classify_terminal_error, gate_exhausted, protocol_status,
-    record_first_byte_timeout, strip_markers, FailureStatusTracker, TerminalDisposition,
-    TerminalHandling, TerminalNextStep, TerminalRetryPlan, UpstreamTerminal,
+    has_anthropic_error_event, has_openai_error_event, payload_enables_thinking, peek_budget_secs,
+    peek_first_data, wrap_stream_with_ttft_probe, PeekOutcome,
 };
 pub use usage::CanonicalUsage;

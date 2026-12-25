@@ -5,6 +5,5 @@ pub mod client_adapters;
 pub mod json_schema;
 pub mod model_gate;
 pub mod model_mapping;
-pub mod session;
 pub mod utils; // [ADDED v4.1.24] Tools for deriving stable session identifiers
 pub mod variant_mapping; // Canonical model + variant → real model ID + params

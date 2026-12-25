@@ -19,7 +19,6 @@ import { copyToClipboard } from '../../utils/clipboard';
 import { request as invoke } from '../../utils/request';
 import { showToast } from '../common/ToastContainer';
 import ModalDialog from '../common/ModalDialog';
-import { Checkbox } from '../common/Checkbox';
 import { cn } from '../../utils/cn';
 import { DroidSyncModal } from './DroidSyncModal';
 import { OpenCodeSyncModal } from './OpenCodeSyncModal';
@@ -87,7 +86,6 @@ export const CliSyncCard = ({ proxyUrl, apiKey, className }: CliSyncCardProps) =
         OpenClaw: false,
         DeepSeekHarness: false
     });
-    const [syncAccounts, setSyncAccounts] = useState(false);
     const [droidSyncModal, setDroidSyncModal] = useState(false);
     const [hermesSyncModal, setHermesSyncModal] = useState(false);
     const [openClawSyncModal, setOpenClawSyncModal] = useState(false);
@@ -204,12 +202,12 @@ export const CliSyncCard = ({ proxyUrl, apiKey, className }: CliSyncCardProps) =
 
         try {
             const formattedUrl = getFormattedProxyUrl(app);
-            const command = app === 'OpenCode' ? 'execute_opencode_sync' : 'execute_cli_sync';
-            const params = app === 'OpenCode'
-                ? { proxyUrl: formattedUrl, apiKey: apiKey, syncAccounts: syncAccounts }
-                : { appType: app, proxyUrl: formattedUrl, apiKey: apiKey, model: selectedModels[app] };
-
-            await invoke(command, params);
+            await invoke('execute_cli_sync', {
+                appType: app,
+                proxyUrl: formattedUrl,
+                apiKey: apiKey,
+                model: selectedModels[app],
+            });
             const currentSelectedModel = selectedModels[app];
             const appDisplayName = app === 'Gemini' ? 'Antigravity CLI (agy)' : app === 'DeepSeekHarness' ? 'DeepSeek Harness' : app;
             const successMsg = currentSelectedModel
@@ -490,22 +488,6 @@ export const CliSyncCard = ({ proxyUrl, apiKey, className }: CliSyncCardProps) =
                         </div>
                     )}
 
-                    {/* OpenCode 独有的账号同步选项 - Allow even if not installed */}
-                    {app === 'OpenCode' && (
-                        <div className="flex items-center gap-2 p-2 bg-gray-50/50 dark:bg-gray-900/20 rounded-lg">
-                            <Checkbox
-                                id="opencode-sync-accounts"
-                                checked={syncAccounts}
-                                onChange={setSyncAccounts}
-                                size="xs"
-                                tone="primary"
-                            />
-                            <label htmlFor="opencode-sync-accounts" className="text-[10px] text-gray-600 dark:text-gray-400 cursor-pointer select-none">
-                                {t('proxy.opencode_sync.sync_accounts', { defaultValue: 'Sync accounts to antigravity-accounts.json' })}
-                            </label>
-                        </div>
-                    )}
-
                     <div className="flex items-center gap-2">
                         {/* 始终展示查看配置与还原操作（对齐 OpenCode 交互，已同步、已安装或存在备份时展示） */}
                         {(status?.is_synced || status?.has_backup || status?.installed) && (
@@ -706,9 +688,9 @@ export const CliSyncCard = ({ proxyUrl, apiKey, className }: CliSyncCardProps) =
                     ? t('proxy.openclaw_sync.clear_confirm_title', { defaultValue: 'Clear OpenClaw Configuration' })
                     : t('proxy.opencode_sync.clear_confirm_title', { defaultValue: 'Clear OpenCode Configuration' })}
                 message={clearConfirmApp === 'Hermes'
-                    ? t('proxy.hermes_sync.clear_confirm_message', { defaultValue: 'This will remove the Antigravity Manager provider from Hermes. Are you sure?' })
+                    ? t('proxy.hermes_sync.clear_confirm_message', { defaultValue: 'This will remove the Agy ACP provider from Hermes. Are you sure?' })
                     : clearConfirmApp === 'OpenClaw'
-                    ? t('proxy.openclaw_sync.clear_confirm_message', { defaultValue: 'This will remove the Antigravity Manager provider from OpenClaw. Are you sure?' })
+                    ? t('proxy.openclaw_sync.clear_confirm_message', { defaultValue: 'This will remove the Agy ACP provider from OpenClaw. Are you sure?' })
                     : t('proxy.opencode_sync.clear_confirm_message', { defaultValue: 'This will clear all OpenCode configurations including legacy settings. Are you sure?' })}
                 onConfirm={executeClear}
                 onCancel={() => setClearConfirmApp(null)}
@@ -752,7 +734,6 @@ export const CliSyncCard = ({ proxyUrl, apiKey, className }: CliSyncCardProps) =
                     proxyUrl={proxyUrl}
                     apiKey={apiKey}
                     getFormattedProxyUrl={getFormattedProxyUrl}
-                    syncAccounts={syncAccounts}
                     onClose={() => setOpenCodeSyncModal(false)}
                     onSyncDone={() => checkStatus('OpenCode')}
                 />

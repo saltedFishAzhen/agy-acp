@@ -1,7 +1,7 @@
 # Opt in explicitly with -f docker-compose.yml -f docker-compose.local-usage.example.yml.
 # Use a dedicated history-only directory, never your entire Home.
 services:
-  antigravity-manager:
+  agy-acp:
     environment:
       ABV_LOCAL_USAGE_HOME: /local-history
       # ABV_LOCAL_USAGE_GEMINI_HOME: /local-history/gemini-home

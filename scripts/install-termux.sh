@@ -7,7 +7,7 @@ TARGET_DIR="${PREFIX:-/data/data/com.termux/files/usr}/bin"
 CONFIG_DIR="${HOME}/.config/antigravity"
 
 echo "=========================================="
-echo " Antigravity Server Termux Installer"
+echo " Agy ACP Server Termux Installer"
 echo "=========================================="
 
 # 1. Architecture check
@@ -36,7 +36,7 @@ if [ -z "$LATEST_TAG" ]; then
 fi
 
 echo "📦 Selected version: ${LATEST_TAG}"
-ASSET_NAME="antigravity-server-android-arm64.tar.gz"
+ASSET_NAME="agy-acp-server-android-arm64.tar.gz"
 DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${LATEST_TAG}/${ASSET_NAME}"
 
 TMP_DIR=$(mktemp -d)
@@ -56,27 +56,27 @@ echo "📂 Extracting to ${TARGET_DIR}..."
 mkdir -p "$TARGET_DIR"
 mkdir -p "$CONFIG_DIR"
 tar -xzf "${TMP_DIR}/${ASSET_NAME}" -C "$TMP_DIR"
-install -m 755 "${TMP_DIR}/antigravity-server" "${TARGET_DIR}/antigravity-server"
+install -m 755 "${TMP_DIR}/agy-acp-server" "${TARGET_DIR}/agy-acp-server"
 if [ -d "${TMP_DIR}/dist" ]; then
-    # Resolved by the server via <exe dir>/../share/antigravity/dist
-    SHARE_DIR="$(dirname "$TARGET_DIR")/share/antigravity"
+    # Resolved by the server via <exe dir>/../share/agy-acp/dist
+    SHARE_DIR="$(dirname "$TARGET_DIR")/share/agy-acp"
     mkdir -p "$SHARE_DIR"
     rm -rf "${SHARE_DIR}/dist"
     cp -r "${TMP_DIR}/dist" "${SHARE_DIR}/dist"
 fi
 
 echo ""
-echo "🎉 Successfully installed antigravity-server!"
+echo "🎉 Successfully installed agy-acp-server!"
 echo "------------------------------------------"
 echo "To start the server (with Web UI):"
-echo "  antigravity-server"
+echo "  agy-acp-server"
 echo ""
 echo "To run in pure proxy mode (disable Web UI to save resources):"
-echo "  antigravity-server --no-web"
+echo "  agy-acp-server --no-web"
 echo ""
 echo "Custom port example:"
-echo "  antigravity-server -p 8045"
+echo "  agy-acp-server -p 8045"
 echo ""
-echo "Data directory: ~/.antigravity_tools"
+echo "Data directory: ~/.agy_acp"
 echo "=========================================="
 

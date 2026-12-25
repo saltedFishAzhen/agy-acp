@@ -1,8 +1,8 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "Antigravity Tools",
+  "productName": "Agy ACP",
   "version": "5.0.8",
-  "identifier": "com.lbjlaq.antigravity-tools",
+  "identifier": "com.saltedfishazhen.agy-acp",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -15,7 +15,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Antigravity Tools",
+        "title": "Agy ACP",
         "width": 1024,
         "height": 700,
         "titleBarStyle": "Overlay",
@@ -25,7 +25,7 @@
       },
       {
         "label": "mini",
-        "title": "Antigravity Mini",
+        "title": "Agy ACP Mini",
         "url": "index.html?mini=1",
         "width": 360,
         "height": 360,

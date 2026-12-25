@@ -56,10 +56,6 @@
 
 ---
 
-## 4. QuotaData 字段逻辑解析
-
-设置页面中的“账号管理”列表，下方的进度条数据来源于 `QuotaData`。系统会在请求前检查账号配额，并在触及阈值时自动轮换。
-
 ---
 
 ## 调试建议
@@ -70,7 +66,7 @@ RUST_LOG=debug npm run tauri dev
 
 ---
 
-## 5. 验证 Thinking 签名持久化与重启容错 (Proxy Restart Test)
+## 4. 验证 Thinking 签名持久化与重启容错 (Proxy Restart Test)
 
 此测试模拟代理服务主要逻辑：验证当代理重启（内存签名缓存丢失）后，携带旧签名的历史消息是否会导致 400 错误。这是复现 `Invalid signature` 最有效的方法。
 

@@ -520,7 +520,7 @@ impl InboundThinkingPipeline {
 
                             // [2026-09-27] 占位思考块直接丢弃（不写思考块），签名照常落锚点。
                             //
-                            // 官方样本（baogao.txt 24 轮）：9 轮无思考块但首非思考 part 带签名，
+                            // 官方抓包样本 24 轮：9 轮无思考块但首非思考 part 带签名，
                             // 「无思考块 + 锚点带签名」是官方标准形态。占位思考块（空 /
                             // "." / "..." / 空格 / "·" 等）无信息量，不该出现在出站报文中：
                             // 它曾是网关"防御性占位"的产物（FIX #3382 / Layer-2 压缩已移除）。
@@ -2103,7 +2103,6 @@ impl InboundThinkingPipeline {
         client_switch: ClientThinkingSwitch,
         client_effort: Option<&str>,
         client_budget: Option<u64>,
-        token: Option<&crate::proxy::token_manager::ProxyToken>,
     ) -> Option<i64> {
         let is_under_v3 = crate::proxy::model_specs::is_gemini_under_v3(target_model);
         if is_under_v3 {
@@ -2297,7 +2296,6 @@ impl InboundThinkingPipeline {
                 effective_effort,
                 client_budget,
                 &tb_config,
-                token,
             ) {
                 Some(0) => {
                     generation_config["thinkingConfig"] = json!({
@@ -2327,31 +2325,10 @@ impl InboundThinkingPipeline {
         }
 
         // 终审上限保护与不变量协调状态机：
-        // 1. 优先采信当前选中账号动态拉取的 model_limits，再回退官方模型结构体物理上限，最后兜底 65536
-        let lower_target = target_model.trim().to_lowercase();
-        let base_target = crate::proxy::common::model_mapping::strip_tier_suffix(&lower_target);
-        let std_target =
-            crate::proxy::common::model_mapping::normalize_to_standard_id(target_model);
-        let token_limit = token.and_then(|t| {
-            t.model_limits
-                .get(target_model)
-                .or_else(|| t.model_limits.get(&lower_target))
-                .or_else(|| t.model_limits.get(&base_target))
-                .or_else(|| {
-                    std_target
-                        .as_deref()
-                        .and_then(|sid| t.model_limits.get(sid))
-                })
-                .copied()
-                .filter(|&v| v > 0)
-                .map(|v| v.max(8192) as i64)
-        });
-        let safe_limit = token_limit
-            .or_else(|| {
-                official_info
-                    .as_ref()
-                    .and_then(|info| info.max_output_tokens)
-            })
+        // 1. 采信官方模型结构体物理上限，未收录时兜底 65536
+        let safe_limit = official_info
+            .as_ref()
+            .and_then(|info| info.max_output_tokens)
             .unwrap_or(65536);
 
         // 客户端/用户当前传入的 maxOutputTokens（若缺省则默认按官方 safe_limit 填齐）
@@ -3327,6 +3304,20 @@ impl InboundThinkingPipeline {
         inserted
     }
 
+    /// 出站前的最后一次整理：对齐报文结构、合并侧载提示词、应用用户的提示词改写规则。
+    pub fn finalize_request_body(method: &str, body: &mut Value) {
+        use crate::proxy::mappers::prompt_sanitizer::PromptSanitizer;
+        PromptSanitizer::with_rewrite_snapshot(|| {
+            if method == "countTokens" {
+                Self::align_count_tokens_envelope(body);
+            } else {
+                Self::align_official_envelope(body);
+            }
+            let sideloaded = Self::finalize_prompt_sideload(body);
+            PromptSanitizer::finalize_prompt_rewrites_after_sideload(body, sideloaded);
+        });
+    }
+
     /// Finish topology construction using a rewrite preview for the decision.
     /// User rules are still pending on every prompt part, including new parts.
     /// Returns true only when a new contents[0].parts[0] was inserted.
@@ -4052,22 +4043,18 @@ impl InboundThinkingPipeline {
             top_rid_str.as_deref(),
         );
 
-        // 若 requestType 缺失，根据 tools 或 contents 及全局 request_type_mode 判定是否补充 requestType
-        // 当 request_type_mode == "none" 时尊重用户配置，不兜底注入 "agent"
+        // 若 requestType 缺失，根据 tools 或 contents 判定是否补充
         if request_type.is_none() {
-            let mode = crate::proxy::config::get_request_type_mode();
-            if mode != "none" {
-                let has_tools = inner_req
-                    .get("tools")
-                    .and_then(|t| t.as_array())
-                    .is_some_and(|a| !a.is_empty());
-                let has_tool_interactions = inner_req
-                    .get("contents")
-                    .map(crate::proxy::mappers::common_utils::contents_has_tool_interactions)
-                    .unwrap_or(false);
-                if has_tools || has_tool_interactions {
-                    request_type = Some(json!(mode));
-                }
+            let has_tools = inner_req
+                .get("tools")
+                .and_then(|t| t.as_array())
+                .is_some_and(|a| !a.is_empty());
+            let has_tool_interactions = inner_req
+                .get("contents")
+                .map(crate::proxy::mappers::common_utils::contents_has_tool_interactions)
+                .unwrap_or(false);
+            if has_tools || has_tool_interactions {
+                request_type = Some(json!("agent"));
             }
         }
 
@@ -5244,7 +5231,6 @@ mod tests {
             ClientThinkingSwitch::Default,
             None,
             None,
-            None,
         );
         let tc2 = gc2.get("thinkingConfig").unwrap().as_object().unwrap();
         assert_eq!(tc2.get("includeThoughts"), Some(&json!(true)));
@@ -5259,7 +5245,6 @@ mod tests {
             ClientThinkingSwitch::Default,
             Some("low"),
             None,
-            None,
         );
         let tc3 = gc3.get("thinkingConfig").unwrap().as_object().unwrap();
         assert_eq!(tc3.get("includeThoughts"), Some(&json!(true)));
@@ -5273,7 +5258,6 @@ mod tests {
             &mut gc3_custom,
             ClientThinkingSwitch::Default,
             Some("custom_ultra_level"),
-            None,
             None,
         );
         let tc3_custom = gc3_custom
@@ -5297,7 +5281,6 @@ mod tests {
             ClientThinkingSwitch::Enabled,
             None,
             Some(8192),
-            None,
         );
         let tc4 = gc4.get("thinkingConfig").unwrap().as_object().unwrap();
         assert_eq!(tc4.get("includeThoughts"), Some(&json!(true)));
@@ -7552,83 +7535,16 @@ mod tests {
     }
 
     #[test]
-    fn test_configure_inbound_thinking_preserves_token_model_limit_and_xhigh_level() {
-        let mut token = crate::proxy::token_manager::ProxyToken {
-            account_id: "g4_limit_test".to_string(),
-            priority: crate::models::account::default_priority(),
-            model_priorities: std::collections::HashMap::new(),
-            access_token: "atk".to_string(),
-            refresh_token: "rtk".to_string(),
-            expires_in: 3600,
-            timestamp: chrono::Utc::now().timestamp() + 3600,
-            email: "g4@test.com".to_string(),
-            account_path: std::path::PathBuf::from("/tmp/g4"),
-            project_id: None,
-            subscription_tier: Some("PRO".to_string()),
-            remaining_quota: Some(100),
-            protected_models: std::collections::HashSet::new(),
-            forbidden_models: std::collections::HashSet::new(),
-            reset_time: None,
-            weekly_reset_time: None,
-            validation_blocked: false,
-            validation_blocked_until: 0,
-            validation_url: None,
-            model_quotas: std::collections::HashMap::new(),
-            model_limits: std::collections::HashMap::from([(
-                "gemini-4-helium-xhigh".to_string(),
-                262144u64,
-            )]),
-            available_models: std::collections::HashSet::new(),
-            model_metadata: std::collections::HashMap::new(),
-            model_reset_times: std::collections::HashMap::new(),
-            model_weekly_reset_times: std::collections::HashMap::new(),
-            model_quota_windows: std::collections::HashMap::new(),
-            is_gcp_tos: false,
-            raw_tier: None,
-            model_access: None,
-        };
-
-        let mut gen_cfg = json!({"maxOutputTokens": 200000});
-        InboundThinkingPipeline::configure_inbound_thinking(
-            "gemini-4-helium-xhigh",
-            &mut gen_cfg,
-            ClientThinkingSwitch::Default,
-            None,
-            None,
-            Some(&token),
-        );
-        // Must preserve upstream 262144 ceiling rather than clamping down to default 65536
-        assert_eq!(gen_cfg["maxOutputTokens"], 200000);
-
-        // Bare model without catalog entry falls back cleanly via base limit in token.model_limits
-        token
-            .model_limits
-            .insert("gemini-4-helium".to_string(), 262144u64);
-        let mut bare_cfg = json!({"maxOutputTokens": 300000});
-        InboundThinkingPipeline::configure_inbound_thinking(
-            "gemini-4-helium",
-            &mut bare_cfg,
-            ClientThinkingSwitch::Default,
-            Some("xhigh"),
-            None,
-            Some(&token),
-        );
-        assert_eq!(bare_cfg["maxOutputTokens"], 262144);
-
-        // Cataloged -xhigh model (official thinkingLevel=100) emits numeric 100 and respects token.model_limits
-        token
-            .model_limits
-            .insert("gemini-4-hydrogen-xhigh".to_string(), 262144u64);
-        let mut xhigh_cfg = json!({"maxOutputTokens": 262144});
+    fn test_configure_inbound_thinking_preserves_catalog_limit_and_xhigh_level() {
+        // Cataloged -xhigh model (official thinkingLevel=100) emits numeric 100
+        let mut xhigh_cfg = json!({});
         InboundThinkingPipeline::configure_inbound_thinking(
             "gemini-4-hydrogen-xhigh",
             &mut xhigh_cfg,
             ClientThinkingSwitch::Default,
             None,
             None,
-            Some(&token),
         );
-        assert_eq!(xhigh_cfg["maxOutputTokens"], 262144);
         assert_eq!(xhigh_cfg["thinkingConfig"]["thinkingLevel"], json!(100));
 
         // Cataloged 1/2/3 Hydrogen variants map to LOW / MEDIUM / HIGH
@@ -7644,7 +7560,6 @@ mod tests {
                 ClientThinkingSwitch::Default,
                 None,
                 None,
-                Some(&token),
             );
             assert_eq!(
                 tier_cfg["thinkingConfig"]["thinkingLevel"],
@@ -7669,7 +7584,6 @@ mod tests {
             ClientThinkingSwitch::Default,
             Some("100"),
             None,
-            Some(&token),
         );
         assert_eq!(live_xhigh_bare_cfg["maxOutputTokens"], 262144);
         assert_eq!(
@@ -7702,7 +7616,6 @@ mod tests {
             &mut future_cfg,
             ClientThinkingSwitch::Default,
             Some("xhigh"),
-            None,
             None,
         );
         assert_eq!(future_cfg["thinkingConfig"]["thinkingLevel"], json!(100));
@@ -7933,7 +7846,6 @@ mod tests {
             ClientThinkingSwitch::Default,
             None,
             None,
-            None,
         );
         assert_eq!(
             cfg["thinkingConfig"]["thinkingLevel"], "HIGH",
@@ -7956,7 +7868,6 @@ mod tests {
             ClientThinkingSwitch::Default,
             None,
             None,
-            None,
         );
         // 1024 + 256 = 1280
         assert_eq!(
@@ -7975,7 +7886,6 @@ mod tests {
             ClientThinkingSwitch::Default,
             None,
             None,
-            None,
         );
         assert_eq!(cfg_large["maxOutputTokens"], 8192);
     }
@@ -7991,7 +7901,6 @@ mod tests {
             "gemini-4-neon-xhigh",
             neon_xhigh_body.get_mut("generationConfig").unwrap(),
             ClientThinkingSwitch::Default,
-            None,
             None,
             None,
         );
@@ -8021,7 +7930,6 @@ mod tests {
             "gemini-pro-orchestrator-neon",
             orch_neon_body.get_mut("generationConfig").unwrap(),
             ClientThinkingSwitch::Default,
-            None,
             None,
             None,
         );
@@ -8054,7 +7962,6 @@ mod tests {
             ClientThinkingSwitch::Default,
             None,
             None,
-            None,
         );
         InboundThinkingPipeline::align_google_request_prefix_topology_with_model(
             &mut neon_high_body,
@@ -8080,7 +7987,6 @@ mod tests {
             ClientThinkingSwitch::Default,
             None,
             None,
-            None,
         );
         InboundThinkingPipeline::align_google_request_prefix_topology_with_model(
             &mut hy_med_body,
@@ -8103,7 +8009,6 @@ mod tests {
             ClientThinkingSwitch::Disabled,
             Some("none"),
             None,
-            None,
         );
         assert_eq!(
             disabled_neon_gc["thinkingConfig"],
@@ -8119,7 +8024,6 @@ mod tests {
             &mut disabled_flash_lite_gc,
             ClientThinkingSwitch::Disabled,
             Some("none"),
-            None,
             None,
         );
         assert_eq!(
@@ -8137,7 +8041,6 @@ mod tests {
             ClientThinkingSwitch::Disabled,
             None,
             Some(0),
-            None,
         );
         assert_eq!(
             disabled_claude_gc["thinkingConfig"],
@@ -8151,7 +8054,6 @@ mod tests {
             &mut minimal_gc,
             ClientThinkingSwitch::Enabled,
             Some("minimal"),
-            None,
             None,
         );
         assert_eq!(
@@ -8432,7 +8334,6 @@ mod tests {
             ClientThinkingSwitch::Enabled,
             Some("max"),
             None,
-            None,
         );
         assert_eq!(
             gc_max["thinkingConfig"],
@@ -8472,7 +8373,6 @@ mod tests {
             ClientThinkingSwitch::Enabled,
             Some("low"),
             None,
-            None,
         );
         assert_eq!(
             gc_low["thinkingConfig"],
@@ -8488,7 +8388,6 @@ mod tests {
             "gemini-4-hydrogen-low",
             &mut gc_off,
             ClientThinkingSwitch::Disabled,
-            None,
             None,
             None,
         );
@@ -8512,7 +8411,6 @@ mod tests {
             &mut gc_high_off,
             ClientThinkingSwitch::Enabled,
             Some("high"),
-            None,
             None,
         );
         assert_eq!(

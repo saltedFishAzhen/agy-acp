@@ -1,7 +1,6 @@
 // OpenAI → Gemini 请求转换
 use super::models::*;
 use crate::proxy::model_specs;
-use crate::proxy::token_manager::ProxyToken;
 
 use serde_json::{json, Value};
 
@@ -195,32 +194,24 @@ pub(crate) fn extract_custom_tool_input(args_str: &str) -> String {
 
 pub fn transform_openai_request(
     request: &OpenAIRequest,
-    project_id: &str,
     mapped_model: &str,
-    token: Option<&ProxyToken>,
 ) -> (Value, String, usize, String) {
     let session_id =
         crate::proxy::session_manager::SessionManager::extract_openai_session_id(request);
     transform_openai_request_with_session(
         request,
-        project_id,
         mapped_model,
-        token,
         &session_id,
         Some(&session_id),
-        false, // is_responses_api (Chat completions protocol)
-        false, // is_retry
+        false,
     )
 }
 
 pub fn transform_openai_request_with_session(
     request: &OpenAIRequest,
-    project_id: &str,
     mapped_model: &str,
-    token: Option<&ProxyToken>,
     routing_session_id: &str,
     signature_read_key: Option<&str>,
-    _is_responses_api: bool,
     is_retry: bool,
 ) -> (Value, String, usize, String) {
     let remember_cwd =
@@ -942,7 +933,7 @@ pub fn transform_openai_request_with_session(
         gen_config["maxOutputTokens"] = json!(max_tokens);
     } else {
         // 使用动态优先的规格限额
-        let limit = model_specs::get_max_output_tokens(mapped_model, token);
+        let limit = model_specs::get_max_output_tokens(mapped_model);
         gen_config["maxOutputTokens"] = json!(limit);
     }
 
@@ -987,7 +978,6 @@ pub fn transform_openai_request_with_session(
                 client_switch,
                 client_effort,
                 client_budget,
-                token,
             );
 
             tracing::debug!(
@@ -1303,19 +1293,6 @@ pub fn transform_openai_request_with_session(
         &mut inner_request,
     );
 
-    // [ADDED v4.1.24] 注入稳定 sessionId 对齐官方规范
-    // [FIX session-1M] sessionId 混入对话指纹与代数:
-    //   - 同一对话内保持稳定(保留上游服务端会话缓存收益)
-    //   - 不同对话使用不同 sessionId,避免共享同一服务端累计会话
-    //   - 检测到上游 1M 累计报错后 bump 代数,新 sessionId = 全新上游会话,对话无感恢复
-    if let Some(t) = token {
-        crate::proxy::common::session::apply_upstream_session(
-            &mut inner_request,
-            &t.account_id,
-            &thinking_store_key,
-        );
-    }
-
     // [CACHE] 重建 inner_request 字段顺序——稳定前缀在前，动态内容在后
     // [CACHE] 统一委托进站流水线进行前缀拓扑规范化与对齐（Pipeline First 核心归一）
     crate::proxy::pipeline::InboundThinkingPipeline::align_google_request_prefix_topology_with_model(
@@ -1332,10 +1309,6 @@ pub fn transform_openai_request_with_session(
         message_count as u64,
     );
 
-    // 官方客户端指纹（企业 / GCP 账号为 jetski）—— 三适配器共用，避免指纹漂移
-    let (official_user_agent, _official_ide_type) =
-        super::super::common_utils::resolve_official_fingerprint(token);
-
     // [NEW] 动态检测是否需要标记为 agent 请求
     // 只有在请求携带 tools，或上下文包含工具调用交互时才打上 agent 标签
     let has_tools = reordered_request
@@ -1351,23 +1324,15 @@ pub fn transform_openai_request_with_session(
         config.request_type != "image_gen" && (has_tools || has_tool_interactions);
 
     let mut final_body = json!({
-        "project": project_id,
         "requestId": request_id,
         "request": reordered_request,
         "model": config.final_model,
-        "userAgent": official_user_agent,
     });
 
     if config.request_type == "image_gen" {
         final_body["requestType"] = json!("image_gen");
-    } else if is_agent_request && config.request_type != "none" {
+    } else if is_agent_request {
         final_body["requestType"] = json!(&config.request_type);
-    }
-
-    if let Some(tok) = token {
-        if tok.is_paygo() {
-            final_body["enabledCreditTypes"] = json!(["GOOGLE_ONE_AI"]);
-        }
     }
 
     crate::proxy::pipeline::InboundThinkingPipeline::align_official_envelope(&mut final_body);
@@ -1494,7 +1459,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let (body, _, _, _) = transform_openai_request(&req2, "test-p", "gemini-3.7-flash", None);
+        let (body, _, _, _) = transform_openai_request(&req2, "gemini-3.7-flash");
         crate::proxy::config::update_thinking_budget_config(
             crate::proxy::config::ThinkingBudgetConfig::default(),
         );
@@ -1548,8 +1513,7 @@ mod tests {
             .unwrap();
 
             // 适配层收尾已跑过清洗节点；这里再显式跑一次，同时覆盖多次清洗幂等
-            let (mut body, _, _, _) =
-                transform_openai_request(&req, "test-project", &req.model, None);
+            let (mut body, _, _, _) = transform_openai_request(&req, &req.model);
             crate::proxy::mappers::prompt_sanitizer::PromptSanitizer::sanitize_gemini_payload(
                 &mut body,
             );
@@ -1588,7 +1552,7 @@ mod tests {
             raw["reasoning"] = json!({ "effort": effort });
         }
         let request: OpenAIRequest = serde_json::from_value(raw).unwrap();
-        transform_openai_request(&request, "test-project", model, None).0
+        transform_openai_request(&request, model).0
     }
 
     #[test]
@@ -1648,8 +1612,7 @@ mod tests {
             "reasoning_effort": "low"
         }))
         .unwrap();
-        let (body, _, _, _) =
-            transform_openai_request(&req_high, "test-p", "gemini-3.7-flash-high", None);
+        let (body, _, _, _) = transform_openai_request(&req_high, "gemini-3.7-flash-high");
         assert_eq!(
             body["request"]["generationConfig"]["thinkingConfig"]["thinkingBudget"],
             -1
@@ -1662,8 +1625,7 @@ mod tests {
             "reasoning_effort": "high"
         }))
         .unwrap();
-        let (body, _, _, _) =
-            transform_openai_request(&req_flash_high, "test-p", "gemini-3-flash", None);
+        let (body, _, _, _) = transform_openai_request(&req_flash_high, "gemini-3-flash");
         assert_eq!(
             body["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"],
             "HIGH"
@@ -1678,8 +1640,7 @@ mod tests {
             "reasoning_effort": "low"
         }))
         .unwrap();
-        let (body, _, _, _) =
-            transform_openai_request(&req_flash_low, "test-p", "gemini-3-flash", None);
+        let (body, _, _, _) = transform_openai_request(&req_flash_low, "gemini-3-flash");
         assert_eq!(
             body["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"],
             "LOW"
@@ -1691,8 +1652,7 @@ mod tests {
             "messages": [{"role": "user", "content": "hi"}]
         }))
         .unwrap();
-        let (body, _, _, _) =
-            transform_openai_request(&req_flash_none, "test-p", "gemini-3-flash", None);
+        let (body, _, _, _) = transform_openai_request(&req_flash_none, "gemini-3-flash");
         assert_eq!(
             body["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"],
             "HIGH"
@@ -1704,8 +1664,7 @@ mod tests {
             "reasoning_effort": "none"
         }))
         .unwrap();
-        let (body, _, _, _) =
-            transform_openai_request(&req_flash_disabled, "test-p", "gemini-3-flash", None);
+        let (body, _, _, _) = transform_openai_request(&req_flash_disabled, "gemini-3-flash");
         assert_eq!(
             body["request"]["generationConfig"]["thinkingConfig"]["includeThoughts"],
             false
@@ -1722,8 +1681,7 @@ mod tests {
             "thinking": {"budget_tokens": 12345}
         }))
         .unwrap();
-        let (body, _, _, _) =
-            transform_openai_request(&req_flash_custom_budget, "test-p", "gemini-3-flash", None);
+        let (body, _, _, _) = transform_openai_request(&req_flash_custom_budget, "gemini-3-flash");
         assert_eq!(
             body["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"],
             "HIGH"
@@ -1739,12 +1697,8 @@ mod tests {
             "thinking": {"budget_tokens": 1234}
         }))
         .unwrap();
-        let (body, _, _, _) = transform_openai_request(
-            &req_flash_high_custom_budget,
-            "test-p",
-            "gemini-3-flash",
-            None,
-        );
+        let (body, _, _, _) =
+            transform_openai_request(&req_flash_high_custom_budget, "gemini-3-flash");
         assert_eq!(
             body["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"],
             "HIGH"
@@ -1759,10 +1713,8 @@ mod tests {
         }))
         .unwrap();
 
-        let (first, _, _, _) =
-            transform_openai_request(&req, "test-project", "gemini-3.7-flash-high", None);
-        let (second, _, _, _) =
-            transform_openai_request(&req, "test-project", "gemini-3.7-flash-high", None);
+        let (first, _, _, _) = transform_openai_request(&req, "gemini-3.7-flash-high");
+        let (second, _, _, _) = transform_openai_request(&req, "gemini-3.7-flash-high");
         let first_id = first["requestId"].as_str().unwrap();
         let second_id = second["requestId"].as_str().unwrap();
 
@@ -1787,12 +1739,9 @@ mod tests {
 
         let (body, session_id, _, _) = transform_openai_request_with_session(
             &req,
-            "test-project",
             "gemini-3.7-flash-high",
-            None,
             "resp-routing-root",
             None,
-            true,
             false,
         );
         let system_instruction = body["request"].get("systemInstruction");
@@ -1824,8 +1773,7 @@ mod tests {
         }))
         .unwrap();
 
-        let (body, _, _, _) =
-            transform_openai_request(&req, "test-project", "gemini-3.7-flash-high", None);
+        let (body, _, _, _) = transform_openai_request(&req, "gemini-3.7-flash-high");
         let parts = body["request"]["systemInstruction"]["parts"]
             .as_array()
             .expect("systemInstruction.parts");
@@ -1877,12 +1825,9 @@ mod tests {
 
         let (body, returned_session_id, _, _) = transform_openai_request_with_session(
             &request,
-            "test-project",
             "gemini-3.7-flash-high",
-            None,
             &routing_session_id,
             Some(&previous_response_id),
-            true,
             false,
         );
         let contents = body["request"]["contents"].as_array().unwrap();
@@ -1921,8 +1866,7 @@ mod tests {
         };
 
         // Auto mode (default) should map gemini-3-pro thinking budget to 49152 per model_specs
-        let (result, _sid, _msg_count, _) =
-            transform_openai_request(&req, "test-v", "gemini-3-pro", None);
+        let (result, _sid, _msg_count, _) = transform_openai_request(&req, "gemini-3-pro");
         // 新规则：gemini-3-pro 交由服务端默认预算，不再显式下发 thinkingBudget
         let tc = &result["request"]["generationConfig"]["thinkingConfig"];
         assert_eq!(tc["includeThoughts"], true);
@@ -1979,7 +1923,7 @@ mod tests {
 
         // 验证针对 Gemini 模型在 Custom 模式下注入自定义预算
         let (result, _sid, _msg_count, _) =
-            transform_openai_request(&req, "test-v", "gemini-2.0-flash-thinking", None);
+            transform_openai_request(&req, "gemini-2.0-flash-thinking");
         let budget = result["request"]["generationConfig"]["thinkingConfig"]["thinkingBudget"]
             .as_i64()
             .unwrap();
@@ -1987,8 +1931,7 @@ mod tests {
 
         // 验证非 Gemini 模型（如 Claude 原生路径，假设映射后名不含 gemini）则不应截断
         // 注意：这里的 transform_openai_request 第三个参数是 mapped_model
-        let (result_claude, _, _, _) =
-            transform_openai_request(&req, "test-v", "claude-3-7-sonnet", None);
+        let (result_claude, _, _, _) = transform_openai_request(&req, "claude-3-7-sonnet");
         let _budget_claude = result_claude["request"]["generationConfig"]["thinkingConfig"]
             ["thinkingBudget"]
             .as_i64();
@@ -2028,8 +1971,7 @@ mod tests {
             ..Default::default()
         };
 
-        let (result, _sid, _msg_count, _) =
-            transform_openai_request(&req, "test-v", "gemini-1.5-flash", None);
+        let (result, _sid, _msg_count, _) = transform_openai_request(&req, "gemini-1.5-flash");
         let parts = &result["request"]["contents"][0]["parts"];
         assert_eq!(parts.as_array().unwrap().len(), 2);
         assert_eq!(parts[0]["text"].as_str().unwrap(), "What is in this image?");
@@ -2062,8 +2004,7 @@ mod tests {
             ..Default::default()
         };
 
-        let (result, _sid, _msg_count, _) =
-            transform_openai_request(&req, "test-v", "gemini-2.5-flash", None);
+        let (result, _sid, _msg_count, _) = transform_openai_request(&req, "gemini-2.5-flash");
         let parts = &result["request"]["contents"][0]["parts"];
         assert_eq!(parts.as_array().unwrap().len(), 2);
         assert_eq!(parts[0]["text"].as_str().unwrap(), "Describe this video");
@@ -2122,8 +2063,7 @@ mod tests {
         let _guard = PassthroughResetGuard;
 
         // Pass explicit gemini-3-pro-preview which doesn't have "-thinking" suffix
-        let (result, _sid, _msg_count, _) =
-            transform_openai_request(&req, "test-p", "gemini-3-pro-preview", None);
+        let (result, _sid, _msg_count, _) = transform_openai_request(&req, "gemini-3-pro-preview");
         let gen_config = &result["request"]["generationConfig"];
 
         // Assert thinkingConfig is present (fix verification)
@@ -2151,8 +2091,7 @@ mod tests {
         };
 
         // Pass gemini-3-pro-image which matches "gemini-3-pro" substring
-        let (result, _sid, _msg_count, _) =
-            transform_openai_request(&req, "test-p", "gemini-3-pro-image", None);
+        let (result, _sid, _msg_count, _) = transform_openai_request(&req, "gemini-3-pro-image");
         let gen_config = &result["request"]["generationConfig"];
 
         // Assert thinkingConfig IS present (based on latest user feedback)
@@ -2194,8 +2133,7 @@ mod tests {
             ..Default::default()
         };
 
-        let (result, _sid, _msg_count, _) =
-            transform_openai_request(&req, "test-p", "gemini-3.1-pro-high", None);
+        let (result, _sid, _msg_count, _) = transform_openai_request(&req, "gemini-3.1-pro-high");
         let gen_config = &result["request"]["generationConfig"];
         let max_output_tokens = gen_config["maxOutputTokens"].as_i64().unwrap();
         // 官方物理硬顶 safe_limit = 65535
@@ -2246,7 +2184,7 @@ mod tests {
 
         // Test with Flash model
         let (result, _sid, _msg_count, _) =
-            transform_openai_request(&req, "test-p", "gemini-2.0-flash-thinking-exp", None);
+            transform_openai_request(&req, "gemini-2.0-flash-thinking-exp");
         let gen_config = &result["request"]["generationConfig"];
 
         // 默认自适应模式下，未收录的 exp 模型不显式下发固定 thinkingBudget
@@ -2281,8 +2219,7 @@ mod tests {
         // Simulate Vertex AI path
         let mapped_model = "projects/my-project/locations/us-central1/publishers/google/models/gemini-2.0-flash-thinking-exp";
 
-        let (result, _sid, _msg_count, _) =
-            transform_openai_request(&req, "test-v", mapped_model, None);
+        let (result, _sid, _msg_count, _) = transform_openai_request(&req, mapped_model);
 
         // Extract the tool call part from contents (under request.contents)
         let contents = result["request"]["contents"].as_array().unwrap();
@@ -2327,8 +2264,7 @@ mod tests {
                 ..Default::default()
             };
 
-            let (result, _sid, _msg_count, _) =
-                transform_openai_request(&req, "test-proj", model, None);
+            let (result, _sid, _msg_count, _) = transform_openai_request(&req, model);
 
             let contents = result["request"]["contents"]
                 .as_array()
@@ -2384,8 +2320,7 @@ mod tests {
         };
 
         // 2. Transform request
-        let (result, _sid, _msg_count, _) =
-            transform_openai_request(&req, "test-proj", "gemini-3-pro-image", None);
+        let (result, _sid, _msg_count, _) = transform_openai_request(&req, "gemini-3-pro-image");
 
         // 3. Verify thinkingConfig has includeThoughts: false
         let gen_config = result["request"]["generationConfig"]
@@ -2422,7 +2357,7 @@ mod tests {
         };
 
         // 使用 gemini-2.0-flash 模型执行转换
-        let (result, _, _, _) = transform_openai_request(&req, "proj", "gemini-2.0-flash", None);
+        let (result, _, _, _) = transform_openai_request(&req, "gemini-2.0-flash");
 
         let tools = result["request"]["tools"]
             .as_array()
@@ -2481,8 +2416,7 @@ mod tests {
         });
 
         let request: OpenAIRequest = serde_json::from_value(raw_json).unwrap();
-        let (res_val, _sid, _msg_count, _) =
-            transform_openai_request(&request, "test-v", "gemini-2.5-flash", None);
+        let (res_val, _sid, _msg_count, _) = transform_openai_request(&request, "gemini-2.5-flash");
         let gen_config = &res_val["request"]["generationConfig"];
         assert_eq!(gen_config["responseMimeType"], "application/json");
         assert!(gen_config.get("responseSchema").is_some());
@@ -2523,8 +2457,7 @@ mod tests {
             ..Default::default()
         };
 
-        let (result, _sid, _msg_count, _) =
-            transform_openai_request(&req, "test-proj", "claude-sonnet-4-6", None);
+        let (result, _sid, _msg_count, _) = transform_openai_request(&req, "claude-sonnet-4-6");
 
         let gen_config = &result["request"]["generationConfig"];
         assert!(
@@ -2601,8 +2534,7 @@ mod tests {
             ..Default::default()
         };
 
-        let (result, _sid, _msg_count, _) =
-            transform_openai_request(&req, "test-proj", "gemini-3.8-flash-high", None);
+        let (result, _sid, _msg_count, _) = transform_openai_request(&req, "gemini-3.8-flash-high");
 
         let thinking = &result["request"]["generationConfig"]["thinkingConfig"];
         assert_eq!(
@@ -2649,8 +2581,7 @@ mod tests {
             ..Default::default()
         };
 
-        let (result, _sid, _msg_count, _) =
-            transform_openai_request(&req, "test-proj", "gpt-4o", None);
+        let (result, _sid, _msg_count, _) = transform_openai_request(&req, "gpt-4o");
         let gen_config = &result["request"]["generationConfig"];
         assert!(
             gen_config.get("thinkingConfig").is_none(),
@@ -2695,7 +2626,7 @@ mod tests {
         };
 
         let (result, _sid, _msg_count, _) =
-            transform_openai_request(&req, "test-proj", "gemini-3.8-flash-medium", None);
+            transform_openai_request(&req, "gemini-3.8-flash-medium");
 
         let gen_config = result["request"]["generationConfig"]
             .as_object()
@@ -2737,8 +2668,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let (res1, _, _, _) =
-            transform_openai_request(&req_default, "test-proj", "gemini-3.8-flash-tiered", None);
+        let (res1, _, _, _) = transform_openai_request(&req_default, "gemini-3.8-flash-tiered");
         let tc1 = res1["request"]["generationConfig"]["thinkingConfig"]
             .as_object()
             .expect("Should have thinkingConfig for default thinking");
@@ -2757,8 +2687,7 @@ mod tests {
             reasoning_effort: Some("low".to_string()),
             ..Default::default()
         };
-        let (res2, _, _, _) =
-            transform_openai_request(&req_level, "test-proj", "gemini-3.8-flash-tiered", None);
+        let (res2, _, _, _) = transform_openai_request(&req_level, "gemini-3.8-flash-tiered");
         let tc2 = res2["request"]["generationConfig"]["thinkingConfig"]
             .as_object()
             .expect("Should have thinkingConfig for level");
@@ -2781,8 +2710,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let (res3, _, _, _) =
-            transform_openai_request(&req_budget, "test-proj", "gemini-3.8-flash-tiered", None);
+        let (res3, _, _, _) = transform_openai_request(&req_budget, "gemini-3.8-flash-tiered");
         let tc3 = res3["request"]["generationConfig"]["thinkingConfig"]
             .as_object()
             .expect("Should have thinkingConfig for budget");
@@ -2831,7 +2759,7 @@ mod tests {
         };
 
         let (result, _sid, _msg_count, _) =
-            transform_openai_request(&req, "test-proj", "gemini-3.8-flash-medium", None);
+            transform_openai_request(&req, "gemini-3.8-flash-medium");
 
         let gen_config = result["request"]["generationConfig"]
             .as_object()
@@ -2880,7 +2808,7 @@ mod tests {
 
         let request: OpenAIRequest = serde_json::from_value(raw_json).unwrap();
         let (res_val, _sid, _msg_count, _) =
-            transform_openai_request(&request, "test-v", "gemini-3.8-flash-high", None);
+            transform_openai_request(&request, "gemini-3.8-flash-high");
         let contents = res_val["request"]["contents"]
             .as_array()
             .expect("contents must be an array");
@@ -2924,8 +2852,7 @@ mod tests {
         });
 
         let request: OpenAIRequest = serde_json::from_value(raw_json).unwrap();
-        let (res_val, _, _, _) =
-            transform_openai_request(&request, "test-v", "gemini-2.5-flash", None);
+        let (res_val, _, _, _) = transform_openai_request(&request, "gemini-2.5-flash");
         assert!(
             res_val.get("requestType").is_none(),
             "Plain text request should not have requestType: 'agent'"
@@ -2933,15 +2860,7 @@ mod tests {
     }
 
     #[test]
-    fn test_tool_request_respects_request_type_mode() {
-        struct ResetGuard(String);
-        impl Drop for ResetGuard {
-            fn drop(&mut self) {
-                crate::proxy::config::set_request_type_mode(&self.0);
-            }
-        }
-        let _guard = ResetGuard(crate::proxy::config::get_request_type_mode());
-
+    fn test_tool_request_is_an_agent_request() {
         let raw_json = json!({
             "model": "gemini-2.5-flash",
             "messages": [
@@ -2963,23 +2882,8 @@ mod tests {
         });
         let request: OpenAIRequest = serde_json::from_value(raw_json).unwrap();
 
-        crate::proxy::config::set_request_type_mode("agent");
-        let (res_agent, _, _, _) =
-            transform_openai_request(&request, "test-v", "gemini-2.5-flash", None);
-        assert_eq!(res_agent.get("requestType"), Some(&json!("agent")));
-
-        crate::proxy::config::set_request_type_mode("standard");
-        let (res_standard, _, _, _) =
-            transform_openai_request(&request, "test-v", "gemini-2.5-flash", None);
-        assert_eq!(res_standard.get("requestType"), Some(&json!("standard")));
-
-        crate::proxy::config::set_request_type_mode("none");
-        let (res_none, _, _, _) =
-            transform_openai_request(&request, "test-v", "gemini-2.5-flash", None);
-        assert!(
-            res_none.get("requestType").is_none(),
-            "request_type_mode=none should omit requestType even with tools"
-        );
+        let (body, _, _, _) = transform_openai_request(&request, "gemini-2.5-flash");
+        assert_eq!(body.get("requestType"), Some(&json!("agent")));
     }
 
     #[test]
@@ -3012,24 +2916,13 @@ mod tests {
         };
 
         // Chat 与 Responses 对同一份历史使用同一套签名规则
-        let (resp_result, _, _, _) = transform_openai_request_with_session(
-            &req,
-            "test-proj",
-            "gemini-3-pro",
-            None,
-            "routing-1",
-            None,
-            true,
-            false,
-        );
+        let (resp_result, _, _, _) =
+            transform_openai_request_with_session(&req, "gemini-3-pro", "routing-1", None, false);
         let (chat_result, _, _, _) = transform_openai_request_with_session(
             &req,
-            "test-proj",
             "gemini-3-pro",
-            None,
             "routing-chat",
             None,
-            false,
             false,
         );
         let model_parts = |body: &serde_json::Value| {
@@ -3084,16 +2977,8 @@ mod tests {
             ..Default::default()
         };
 
-        let (result, _, _, _) = transform_openai_request_with_session(
-            &req,
-            "test-proj",
-            "gemini-2.5-pro",
-            None,
-            "routing-1",
-            None,
-            false,
-            false,
-        );
+        let (result, _, _, _) =
+            transform_openai_request_with_session(&req, "gemini-2.5-pro", "routing-1", None, false);
 
         let tools = result["request"]["tools"].as_array().unwrap();
         let func_decls = tools[0]["functionDeclarations"].as_array().unwrap();
@@ -3211,12 +3096,9 @@ mod tests {
 
         let (result, _, _, _) = transform_openai_request_with_session(
             &req,
-            "test-proj",
             "gemini-3.8-flash-high",
-            None,
             &sid,
-            Some(&prev_resp_id),
-            true, // is_responses_api
+            Some(&prev_resp_id), // is_responses_api
             false,
         );
 
@@ -3285,8 +3167,7 @@ mod tests {
             ..Default::default()
         };
 
-        let (result, _, _, _) =
-            transform_openai_request(&req, "test-proj", "gemini-3.8-flash-high", None);
+        let (result, _, _, _) = transform_openai_request(&req, "gemini-3.8-flash-high");
         let contents = result["request"]["contents"].as_array().unwrap();
 
         // 验证 assistant 的 functionCall.args 中的 command 绝对未被剔除
@@ -3365,8 +3246,7 @@ mod tests {
             ..Default::default()
         };
 
-        let (result, _, _, _) =
-            transform_openai_request(&req, "test-proj", "gemini-3.8-flash-high", None);
+        let (result, _, _, _) = transform_openai_request(&req, "gemini-3.8-flash-high");
         let contents = result["request"]["contents"].as_array().unwrap();
 
         // 验证第 1 轮工具响应的名字为 edit_file，绝不能被后续同 ID 的 run_command 覆盖
@@ -3427,8 +3307,7 @@ mod tests {
             ..Default::default()
         };
 
-        let (result, _, _, _) =
-            transform_openai_request(&req, "test-proj", "gemini-2.5-flash", None);
+        let (result, _, _, _) = transform_openai_request(&req, "gemini-2.5-flash");
         let contents = result["request"]["contents"].as_array().unwrap();
         let tool_turn_parts = contents[2]["parts"].as_array().unwrap();
 
@@ -3473,8 +3352,7 @@ mod tests {
             ..Default::default()
         };
 
-        let (result, _, _, _) =
-            transform_openai_request(&req, "test-proj", "gemini-2.5-flash", None);
+        let (result, _, _, _) = transform_openai_request(&req, "gemini-2.5-flash");
         let tools = result["request"]["tools"].as_array().unwrap();
         let func_decls = tools[0]["functionDeclarations"].as_array().unwrap();
         let decl = &func_decls[0];
@@ -3533,8 +3411,7 @@ mod tests {
             ..Default::default()
         };
 
-        let (result, _, _, _) =
-            transform_openai_request(&req, "test-proj", "gemini-3.8-flash-tiered", None);
+        let (result, _, _, _) = transform_openai_request(&req, "gemini-3.8-flash-tiered");
         let contents = result["request"]["contents"].as_array().unwrap();
 
         // 查找 model 轮次中的 functionCall 部件
@@ -3586,8 +3463,7 @@ mod tests {
             ..Default::default()
         };
 
-        let (result, _, _, _) =
-            transform_openai_request(&req, "test-proj", "gemini-3.8-flash-high", None);
+        let (result, _, _, _) = transform_openai_request(&req, "gemini-3.8-flash-high");
 
         // 验证 systemInstruction 被原生拟态归一化为官方 Antigravity 身份
         let sys_str = result["request"]["systemInstruction"].to_string();
@@ -3632,8 +3508,7 @@ mod tests {
         };
 
         // 1. Outside loopback RequestContext -> denied without reading disk
-        let (result, _, _, _) =
-            transform_openai_request(&req, "test-proj", "gemini-3.8-flash-high", None);
+        let (result, _, _, _) = transform_openai_request(&req, "gemini-3.8-flash-high");
         let parts = result["request"]["contents"][0]["parts"]
             .as_array()
             .unwrap();
@@ -3646,7 +3521,7 @@ mod tests {
         ctx.set_allow_local_files(true);
         crate::proxy::pipeline::budget::scope(ctx, async {
             let (result_loopback, _, _, _) =
-                transform_openai_request(&req, "test-proj", "gemini-3.8-flash-high", None);
+                transform_openai_request(&req, "gemini-3.8-flash-high");
             let parts = result_loopback["request"]["contents"][0]["parts"]
                 .as_array()
                 .unwrap();
@@ -3715,8 +3590,7 @@ mod tests {
         assert!(custom_names.contains("functions__functions_exec"));
         assert!(!custom_names.contains("ping"));
 
-        let (result, _, _, _) =
-            transform_openai_request(&req, "test-proj", "gemini-3.8-flash-high", None);
+        let (result, _, _, _) = transform_openai_request(&req, "gemini-3.8-flash-high");
         let tools_arr = result["request"]["tools"].as_array().expect("tools array");
         let decls: Vec<&Value> = tools_arr
             .iter()
@@ -3775,8 +3649,7 @@ mod tests {
             neg_inputs.client_switch(),
             crate::proxy::pipeline::ClientThinkingSwitch::Enabled
         );
-        let (neg_out, _, _, _) =
-            transform_openai_request(&neg_req, "test-p", "gemini-3.8-flash", None);
+        let (neg_out, _, _, _) = transform_openai_request(&neg_req, "gemini-3.8-flash");
         assert_eq!(
             neg_out["request"]["generationConfig"]["thinkingConfig"]["includeThoughts"],
             true
@@ -3794,8 +3667,7 @@ mod tests {
             }
         }))
         .expect("google extra_body should deserialize");
-        let (google_out, _, _, _) =
-            transform_openai_request(&google_extra_req, "test-p", "gemini-3.8-flash", None);
+        let (google_out, _, _, _) = transform_openai_request(&google_extra_req, "gemini-3.8-flash");
         assert_eq!(
             google_out["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"],
             "LOW"
@@ -3814,8 +3686,7 @@ mod tests {
             "messages": [{"role": "user", "content": "hi"}]
         }))
         .expect("gpt-oss request");
-        let (gpt_oss_out, _, _, _) =
-            transform_openai_request(&gpt_oss_req, "test-p", "gpt-oss-120b-medium", None);
+        let (gpt_oss_out, _, _, _) = transform_openai_request(&gpt_oss_req, "gpt-oss-120b-medium");
         assert_eq!(
             gpt_oss_out["request"]["generationConfig"]["thinkingConfig"]["includeThoughts"],
             false

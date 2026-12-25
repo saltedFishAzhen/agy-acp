@@ -20,7 +20,6 @@ import {
     Calendar,
     CalendarDays,
     History,
-    Users,
     Zap,
     TrendingUp,
     RefreshCw,
@@ -77,21 +76,6 @@ export interface TokenStatsAggregated {
     uncached_input_tokens?: number;
 }
 
-export interface AccountTokenStats {
-    account_email: string;
-    total_input_tokens: number;
-    total_output_tokens: number;
-    total_cached_tokens: number;
-    total_reasoning_tokens?: number;
-    total_tokens: number;
-    request_count: number;
-}
-
-export interface AccountTrendPoint {
-    period: string;
-    account_data: Record<string, number>;
-}
-
 export interface TokenStatsSummary {
     total_input_tokens: number;
     total_output_tokens: number;
@@ -99,7 +83,6 @@ export interface TokenStatsSummary {
     total_reasoning_tokens?: number;
     total_tokens: number;
     total_requests: number;
-    unique_accounts: number;
     avg_ttft_ms?: number;
 }
 
@@ -132,12 +115,10 @@ const PRICING_STORAGE_KEY = 'antigravity_model_pricing_v2026';
 const DASHBOARD_MODE_KEY = 'antigravity_token_stats_dashboard_mode';
 const TIME_RANGE_KEY = 'antigravity_token_stats_time_range';
 const MINUTE_SPAN_KEY = 'antigravity_token_stats_minute_span';
-const VIEW_MODE_KEY = 'antigravity_token_stats_view_mode';
 const MODEL_PERSPECTIVE_KEY = 'antigravity_token_stats_model_perspective';
 const CHART_TYPE_KEY = 'antigravity_token_stats_chart_type';
 const METRIC_TYPE_KEY = 'antigravity_token_stats_metric_type';
 
-type ViewMode = 'model' | 'account';
 type ModelPerspective = 'routed' | 'requested';
 type DashboardMode = 'cockpit' | 'insights' | 'classic';
 type MetricType = 'tokens' | 'cost';
@@ -203,21 +184,6 @@ const TokenStats: React.FC = () => {
         [timeRange]
     );
 
-    const [viewMode, setViewMode] = useState<ViewMode>(() => {
-        try {
-            const saved = localStorage.getItem(VIEW_MODE_KEY);
-            if (saved === 'model' || saved === 'account') return saved;
-        } catch (e) { }
-        return 'model';
-    });
-
-    const switchViewMode = useCallback((mode: ViewMode) => {
-        setViewMode(mode);
-        try {
-            localStorage.setItem(VIEW_MODE_KEY, mode);
-        } catch (e) { }
-    }, []);
-
     const [modelPerspective, setModelPerspective] = useState<ModelPerspective>(() => {
         try {
             const saved = localStorage.getItem(MODEL_PERSPECTIVE_KEY);
@@ -279,12 +245,9 @@ const TokenStats: React.FC = () => {
         } catch (e) { }
     }, []);
 
-    const [accountData, setAccountData] = useState<AccountTokenStats[]>([]);
     const [modelData, setModelData] = useState<ModelTokenStats[]>([]);
     const [modelTrendData, setModelTrendData] = useState<any[]>([]);
-    const [accountTrendData, setAccountTrendData] = useState<any[]>([]);
     const [allModels, setAllModels] = useState<string[]>([]);
-    const [allAccounts, setAllAccounts] = useState<string[]>([]);
     const [summary, setSummary] = useState<TokenStatsSummary | null>(null);
     const [loading, setLoading] = useState(true);
 
@@ -367,15 +330,16 @@ const TokenStats: React.FC = () => {
         }));
     }, [modelFamilyGroups]);
 
-    // 经典模式分账号饼图数据
+    // 经典模式分模型饼图数据
     const pieData = useMemo(() => {
-        return accountData.slice(0, 8).map((account, index) => ({
-            name: account.account_email.split('@')[0] + '...',
-            value: account.total_tokens,
-            fullEmail: account.account_email,
+        const sorted = [...modelFamilyGroups].sort((a, b) => b.total_tokens - a.total_tokens);
+        return sorted.slice(0, 8).map((fam, index) => ({
+            name: fam.familyId,
+            value: fam.total_tokens,
+            fullModel: fam.familyId,
             color: PIE_COLORS[index % PIE_COLORS.length],
         }));
-    }, [accountData]);
+    }, [modelFamilyGroups]);
 
     // 缓存命中率与节约成本估算（防御性归一化：若 cached > 0 且 raw input < cached，还原真实输入上下文）
     const cacheMetrics = useMemo(() => {
@@ -407,7 +371,6 @@ const TokenStats: React.FC = () => {
                 seq: (prev?.seq ?? 0) + 1,
             }));
             let modelTrendPromise: Promise<ModelTrendPoint[]>;
-            let accountTrendPromise: Promise<AccountTrendPoint[]>;
             let classicDataPromise: Promise<TokenStatsAggregated[]>;
 
             if (range.bucket === 'minute') {
@@ -416,11 +379,6 @@ const TokenStats: React.FC = () => {
                     stepMinutes: range.stepMinutes,
                     startTs: range.startTs,
                     viewMode: modelPerspective,
-                });
-                accountTrendPromise = invoke<AccountTrendPoint[]>('get_token_stats_account_trend_minute', {
-                    minutes: range.minutes,
-                    stepMinutes: range.stepMinutes,
-                    startTs: range.startTs,
                 });
                 classicDataPromise = invoke<TokenStatsAggregated[]>('get_token_stats_minute', {
                     minutes: range.minutes,
@@ -433,10 +391,6 @@ const TokenStats: React.FC = () => {
                     startTs: range.startTs,
                     viewMode: modelPerspective,
                 });
-                accountTrendPromise = invoke<AccountTrendPoint[]>('get_token_stats_account_trend_hourly', {
-                    hours: range.hours,
-                    startTs: range.startTs,
-                });
                 classicDataPromise = invoke<TokenStatsAggregated[]>('get_token_stats_hourly', {
                     hours: range.hours,
                     startTs: range.startTs,
@@ -447,21 +401,15 @@ const TokenStats: React.FC = () => {
                     startTs: range.startTs,
                     viewMode: modelPerspective,
                 });
-                accountTrendPromise = invoke<AccountTrendPoint[]>('get_token_stats_account_trend_daily', {
-                    days: range.days,
-                    startTs: range.startTs,
-                });
                 classicDataPromise = invoke<TokenStatsAggregated[]>('get_token_stats_daily', {
                     days: range.days,
                     startTs: range.startTs,
                 });
             }
 
-            // 并行拉取模型趋势、账号趋势、账户统计、模型统计、全局概览、经典看板堆叠数据，以及洞察看板的 91 天热力图与 24 小时柱状图
-            const [modelTrend, accountTrend, accounts, models_stats, summaryData, classicData, raw91Days, raw24Hours] = await Promise.all([
+            // 并行拉取模型趋势、模型统计、全局概览、经典看板堆叠数据，以及洞察看板的 91 天热力图与 24 小时柱状图
+            const [modelTrend, models_stats, summaryData, classicData, raw91Days, raw24Hours] = await Promise.all([
                 modelTrendPromise,
-                accountTrendPromise,
-                invoke<AccountTokenStats[]>('get_token_stats_by_account', { hours: range.hours, startTs: range.startTs }),
                 invoke<ModelTokenStats[]>('get_token_stats_by_model', { hours: range.hours, startTs: range.startTs, viewMode: modelPerspective }),
                 invoke<TokenStatsSummary>('get_token_stats_summary', { hours: range.hours, startTs: range.startTs }),
                 classicDataPromise,
@@ -477,24 +425,6 @@ const TokenStats: React.FC = () => {
             setAllModels(displayModelKeys);
             setModelTrendData(transformedTrend);
 
-            // 处理账号趋势数据
-            const accountsSet = new Set<string>();
-            accountTrend.forEach(point => {
-                Object.keys(point.account_data).forEach(acc => accountsSet.add(acc));
-            });
-            const accountList = Array.from(accountsSet);
-            setAllAccounts(accountList);
-
-            const transformedAccountTrend = accountTrend.map(point => {
-                const row: Record<string, any> = { period: point.period };
-                accountList.forEach(acc => {
-                    row[acc] = point.account_data[acc] || 0;
-                });
-                return row;
-            });
-            setAccountTrendData(transformedAccountTrend);
-
-            setAccountData(accounts);
             setModelData(models_stats);
             setSummary(summaryData);
 
@@ -601,22 +531,6 @@ const TokenStats: React.FC = () => {
         });
     }, [modelTrendData, metricType, allModels, getModelEffectiveRate, getOtherModelsEffectiveRate, t]);
 
-    // 动态根据 metricType ('tokens' | 'cost') 转换账号趋势数据
-    const displayAccountTrendData = useMemo(() => {
-        if (metricType === 'tokens') return accountTrendData;
-        const avgTokenRate = summary && summary.total_tokens > 0
-            ? totalEstimatedCost / summary.total_tokens
-            : 1.5 / 1_000_000;
-        return accountTrendData.map(row => {
-            const costRow: Record<string, any> = { period: row.period };
-            allAccounts.forEach(acc => {
-                const tokenVal = row[acc] || 0;
-                costRow[acc] = Number((tokenVal * avgTokenRate).toFixed(4));
-            });
-            return costRow;
-        });
-    }, [accountTrendData, metricType, allAccounts, summary, totalEstimatedCost]);
-
     const trendChartContainerRef = useRef<HTMLDivElement>(null);
     const [tooltipPosition, setTooltipPosition] = useState<{ x: number; y: number } | undefined>(undefined);
 
@@ -650,7 +564,7 @@ const TokenStats: React.FC = () => {
                 <div className="max-h-[200px] overflow-y-auto space-y-1.5 pr-1 scrollbar-thin scrollbar-thumb-gray-200 dark:scrollbar-thumb-base-300">
                     {sortedPayload.map((entry: any, index: number) => {
                         const name = entry.name;
-                        const displayName = viewMode === 'model' ? name : name.split('@')[0];
+                        const displayName = name;
                         return (
                             <div key={index} className="flex items-center justify-between gap-4">
                                 <div className="flex items-center gap-2 overflow-hidden">
@@ -740,7 +654,7 @@ const TokenStats: React.FC = () => {
                 <div className="flex items-center gap-2">
                     <div className="w-2 h-2 rounded-full" style={{ backgroundColor: entry.payload.color || entry.color }} />
                     <span className="text-gray-500 dark:text-gray-400 truncate max-w-[150px]">
-                        {entry.payload.fullEmail || entry.name}:
+                        {entry.payload.fullModel || entry.name}:
                     </span>
                     <span className="font-mono font-medium text-gray-800 dark:text-base-content">
                         {formatNumber(entry.value)}
@@ -985,7 +899,6 @@ const TokenStats: React.FC = () => {
                             hourlyData={hourlyTrendData}
                             timelineData={classicChartData}
                             modelShareItems={modelShareItems}
-                            accountData={accountData}
                             timeRange={timeRange}
                             minuteSpan={minuteSpan}
                             rankingQuery={rankingQuery}
@@ -1006,12 +919,8 @@ const TokenStats: React.FC = () => {
                         hourlyData={hourlyTrendData}
                         timelineData={classicChartData}
                         modelShareItems={modelShareItems}
-                        accountData={accountData}
                         displayModelTrendData={displayModelTrendData}
-                        displayAccountTrendData={displayAccountTrendData}
                         allModels={allModels}
-                        allAccounts={allAccounts}
-                        viewMode={viewMode}
                         metricType={metricType}
                         chartType={chartType}
                         timeRange={timeRange}
@@ -1021,7 +930,6 @@ const TokenStats: React.FC = () => {
                         formatCurrency={formatCurrency}
                         switchChartType={switchChartType}
                         switchMetricType={switchMetricType}
-                        switchViewMode={switchViewMode}
                         setShowPricingModal={setShowPricingModal}
                         customTooltip={CustomTrendTooltip}
                     />
@@ -1032,7 +940,7 @@ const TokenStats: React.FC = () => {
                     <>
                         {/* 经典独立指标卡片 */}
                         {summary && (
-                            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3">
+                            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
                                 {/* 总 Token */}
                                 <div className="bg-white dark:bg-base-100 rounded-2xl p-3.5 shadow-sm border border-gray-200/80 dark:border-base-200 flex flex-col justify-between">
                                     <div className="flex items-center gap-2 text-gray-500 dark:text-gray-400 text-xs mb-2">
@@ -1102,19 +1010,6 @@ const TokenStats: React.FC = () => {
                                     </div>
                                 </div>
 
-                                {/* 活跃账号 */}
-                                <div className="bg-white dark:bg-base-100 rounded-2xl p-3.5 shadow-sm border border-gray-200/80 dark:border-base-200 flex flex-col justify-between">
-                                    <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400 text-xs mb-2">
-                                        <div className="p-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/10">
-                                            <Users className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                                        </div>
-                                        <span>{t('token_stats.accounts_used', '活跃账号')}</span>
-                                    </div>
-                                    <div className="text-xl font-bold font-mono tracking-tight text-emerald-600 dark:text-emerald-400">
-                                        {summary.unique_accounts}
-                                    </div>
-                                </div>
-
                                 {/* 使用模型 */}
                                 <div className="bg-white dark:bg-base-100 rounded-2xl p-3.5 shadow-sm border border-gray-200/80 dark:border-base-200 flex flex-col justify-between">
                                     <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 text-xs mb-2">
@@ -1145,13 +1040,9 @@ const TokenStats: React.FC = () => {
                                         <TrendingUp className="w-4 h-4 text-blue-500 dark:text-blue-400 opacity-90" />
                                     )}
                                     <span className="text-[13px] font-semibold text-gray-900 dark:text-base-content tracking-wide">
-                                        {viewMode === 'model'
-                                            ? metricType === 'cost'
-                                                ? t('token_stats.model_cost_trend', '分模型金额趋势')
-                                                : t('token_stats.model_trend', '使用趋势 (按模型)')
-                                            : metricType === 'cost'
-                                                ? t('token_stats.account_cost_trend', '分账号金额趋势')
-                                                : t('token_stats.account_trend', '使用趋势 (按账号)')}
+                                        {metricType === 'cost'
+                                            ? t('token_stats.model_cost_trend', '分模型金额趋势')
+                                            : t('token_stats.model_trend', '使用趋势 (按模型)')}
                                     </span>
                                 </div>
 
@@ -1208,29 +1099,6 @@ const TokenStats: React.FC = () => {
                                         </button>
                                     </div>
 
-                                    {/* 模型 / 账号 维度切换 */}
-                                    <div className="flex bg-gray-100 dark:bg-base-200 border border-gray-200 dark:border-base-300 rounded-xl p-0.5">
-                                        <button
-                                            onClick={() => switchViewMode('model')}
-                                            aria-pressed={viewMode === 'model'}
-                                            className={`px-2.5 py-1 text-xs font-medium rounded-lg transition-all ${viewMode === 'model'
-                                                    ? 'bg-white dark:bg-base-100 text-gray-900 dark:text-base-content shadow-sm'
-                                                    : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-base-content'
-                                                }`}
-                                        >
-                                            {t('token_stats.by_model', '按模型')}
-                                        </button>
-                                        <button
-                                            onClick={() => switchViewMode('account')}
-                                            aria-pressed={viewMode === 'account'}
-                                            className={`px-2.5 py-1 text-xs font-medium rounded-lg transition-all ${viewMode === 'account'
-                                                    ? 'bg-white dark:bg-base-100 text-gray-900 dark:text-base-content shadow-sm'
-                                                    : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-base-content'
-                                                }`}
-                                        >
-                                            {t('token_stats.by_account_view', '按账号')}
-                                        </button>
-                                    </div>
                                 </div>
                             </div>
 
@@ -1239,7 +1107,7 @@ const TokenStats: React.FC = () => {
                                     <ResponsiveContainer width="100%" height="100%">
                                         {chartType === 'bar' ? (
                                             <BarChart
-                                                data={viewMode === 'model' ? displayModelTrendData : displayAccountTrendData}
+                                                data={displayModelTrendData}
                                                 onMouseMove={handleTrendChartMouseMove}
                                                 onMouseLeave={() => setTooltipPosition(undefined)}
                                             >
@@ -1264,8 +1132,8 @@ const TokenStats: React.FC = () => {
                                                     allowEscapeViewBox={{ x: true, y: true }}
                                                     position={tooltipPosition}
                                                 />
-                                                {displayModelKeysOrAccounts(viewMode, allModels, allAccounts).map((item, index) => {
-                                                    const items = displayModelKeysOrAccounts(viewMode, allModels, allAccounts);
+                                                {allModels.map((item, index) => {
+                                                    const items = allModels;
                                                     const isTop = index === items.length - 1;
                                                     return (
                                                         <Bar
@@ -1282,12 +1150,12 @@ const TokenStats: React.FC = () => {
                                             </BarChart>
                                         ) : (
                                             <AreaChart
-                                                data={viewMode === 'model' ? displayModelTrendData : displayAccountTrendData}
+                                                data={displayModelTrendData}
                                                 onMouseMove={handleTrendChartMouseMove}
                                                 onMouseLeave={() => setTooltipPosition(undefined)}
                                             >
                                                 <defs>
-                                                    {displayModelKeysOrAccounts(viewMode, allModels, allAccounts).map((item, idx) => (
+                                                    {allModels.map((item, idx) => (
                                                         <linearGradient key={`grad-classic-${item}`} id={`color-classic-${idx}`} x1="0" y1="0" x2="0" y2="1">
                                                             <stop offset="5%" stopColor={TOP_COLORS[idx % TOP_COLORS.length]} stopOpacity={0.4} />
                                                             <stop offset="95%" stopColor={TOP_COLORS[idx % TOP_COLORS.length]} stopOpacity={0.0} />
@@ -1315,7 +1183,7 @@ const TokenStats: React.FC = () => {
                                                     allowEscapeViewBox={{ x: true, y: true }}
                                                     position={tooltipPosition}
                                                 />
-                                                {displayModelKeysOrAccounts(viewMode, allModels, allAccounts).map((item, index) => (
+                                                {allModels.map((item, index) => (
                                                     <Area
                                                         key={item}
                                                         type="monotone"
@@ -1338,21 +1206,21 @@ const TokenStats: React.FC = () => {
                             </div>
 
                             <div className="flex items-center flex-wrap gap-3 pt-3 border-t border-gray-100 dark:border-white/[0.06] text-[11px] font-mono">
-                                {displayModelKeysOrAccounts(viewMode, allModels, allAccounts).map((item, index) => (
+                                {allModels.map((item, index) => (
                                     <div key={item} className="flex items-center gap-1.5 text-gray-600 dark:text-white/60">
                                         <div
                                             className="w-2 h-2 rounded-full"
                                             style={{ backgroundColor: TOP_COLORS[index % TOP_COLORS.length] }}
                                         />
                                         <span className="truncate max-w-[120px]">
-                                            {viewMode === 'model' ? item : item.split('@')[0]}
+                                            {item}
                                         </span>
                                     </div>
                                 ))}
                             </div>
                         </div>
 
-                        {/* 经典双栏：左侧 2/3 为 Token 使用趋势堆叠柱状图，右侧 1/3 为分账号统计环形饼图 */}
+                        {/* 经典双栏：左侧 2/3 为 Token 使用趋势堆叠柱状图，右侧 1/3 为分模型统计环形饼图 */}
                         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                             {/* 堆叠柱状图 (Stacked Token Usage Trend Chart) */}
                             <div className="lg:col-span-2 bg-white dark:bg-base-100 rounded-2xl p-4 sm:p-5 border border-gray-200/80 dark:border-base-200 shadow-sm flex flex-col justify-between">
@@ -1417,11 +1285,11 @@ const TokenStats: React.FC = () => {
                                 </div>
                             </div>
 
-                            {/* 分账号统计饼图 (Account Distribution Pie Chart) */}
+                            {/* 分模型统计饼图 (Model Distribution Pie Chart) */}
                             <div className="bg-white dark:bg-base-100 rounded-2xl p-4 sm:p-5 border border-gray-200/80 dark:border-base-200 shadow-sm flex flex-col justify-between">
                                 <h2 className="text-[13px] font-semibold text-gray-900 dark:text-base-content mb-2 flex items-center gap-2">
-                                    <Users className="w-4 h-4 text-emerald-500" />
-                                    {t('token_stats.by_account', '分账号统计')}
+                                    <Cpu className="w-4 h-4 text-emerald-500" />
+                                    {t('token_stats.model_share_title', '分模型统计')}
                                 </h2>
                                 <div className="h-40" ref={pieChartContainerRef}>
                                     {pieData.length > 0 ? (
@@ -1457,19 +1325,19 @@ const TokenStats: React.FC = () => {
                                     )}
                                 </div>
                                 <div className="space-y-1.5 max-h-28 overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-gray-200 dark:scrollbar-thumb-base-300 pt-2 border-t border-gray-100 dark:border-base-200">
-                                    {accountData.slice(0, 5).map((account, index) => (
-                                        <div key={account.account_email} className="flex items-center justify-between text-xs">
-                                            <div className="flex items-center gap-2">
+                                    {pieData.slice(0, 5).map((entry, index) => (
+                                        <div key={entry.name} className="flex items-center justify-between text-xs">
+                                            <div className="flex items-center gap-2 min-w-0">
                                                 <div
                                                     className="w-2 h-2 rounded-full flex-shrink-0"
                                                     style={{ backgroundColor: PIE_COLORS[index % PIE_COLORS.length] }}
                                                 />
-                                                <span className="text-gray-600 dark:text-gray-300 truncate max-w-[120px]">
-                                                    {account.account_email.split('@')[0]}
+                                                <span className="text-gray-600 dark:text-gray-300 truncate max-w-[140px]" title={entry.fullModel}>
+                                                    {entry.name}
                                                 </span>
                                             </div>
                                             <span className="font-mono font-medium text-gray-800 dark:text-base-content">
-                                                {formatNumber(account.total_tokens)}
+                                                {formatNumber(entry.value)}
                                             </span>
                                         </div>
                                     ))}
@@ -1480,7 +1348,7 @@ const TokenStats: React.FC = () => {
                 )}
 
                 {/* ==================== 底部通用详细统计表格 ==================== */}
-                {dashboardMode === 'classic' && viewMode === 'model' && modelFamilyGroups.length > 0 && (
+                {dashboardMode === 'classic' && modelFamilyGroups.length > 0 && (
                     <div className="bg-white dark:bg-base-100 rounded-2xl p-4 sm:p-5 border border-gray-200/80 dark:border-base-200 shadow-sm">
                         <div className="flex items-center justify-between mb-4">
                             <div className="flex items-center gap-2">
@@ -1666,55 +1534,6 @@ const TokenStats: React.FC = () => {
                     </div>
                 )}
 
-                {dashboardMode === 'classic' && viewMode === 'account' && accountData.length > 0 && (
-                    <div className="bg-white dark:bg-base-100 rounded-2xl p-4 sm:p-5 border border-gray-200/80 dark:border-base-200 shadow-sm">
-                        <div className="flex items-center justify-between mb-4">
-                            <h2 className="text-[13px] font-semibold text-gray-900 dark:text-base-content flex items-center gap-2">
-                                <Users className="w-4 h-4 text-emerald-500" />
-                                {t('token_stats.account_details', '账号详细统计')}
-                            </h2>
-                        </div>
-                        <div className="overflow-x-auto">
-                            <table className="w-full text-xs">
-                                <thead>
-                                    <tr className="border-b border-gray-200 dark:border-base-200 text-gray-400 dark:text-gray-400 uppercase tracking-wider text-[11px]">
-                                        <th className="text-left py-2.5 px-3 font-medium">{t('token_stats.account', '账号')}</th>
-                                        <th className="text-right py-2.5 px-3 font-medium">{t('token_stats.requests', '请求数')}</th>
-                                        <th className="text-right py-2.5 px-3 font-medium">{t('token_stats.input', '输入')}</th>
-                                        <th className="text-right py-2.5 px-3 font-medium">{t('token_stats.output', '输出')}</th>
-                                        <th className="text-right py-2.5 px-3 font-medium">{t('token_stats.cached_token', '缓存命中')}</th>
-                                        <th className="text-right py-2.5 px-3 font-medium">{t('token_stats.total', '合计')}</th>
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-gray-100 dark:divide-base-200">
-                                    {accountData.map((account) => (
-                                        <tr key={account.account_email} className="hover:bg-gray-50/70 dark:hover:bg-base-200/50 transition-colors">
-                                            <td className="py-2.5 px-3 font-mono text-gray-900 dark:text-base-content truncate max-w-[200px]" title={account.account_email}>
-                                                {account.account_email}
-                                            </td>
-                                            <td className="py-2.5 px-3 text-right font-mono text-gray-500 dark:text-gray-400">
-                                                {account.request_count.toLocaleString()}
-                                            </td>
-                                            <td className="py-2.5 px-3 text-right font-mono text-blue-600 dark:text-blue-400">
-                                                {formatNumber(account.total_input_tokens)}
-                                            </td>
-                                            <td className="py-2.5 px-3 text-right font-mono text-purple-600 dark:text-purple-400">
-                                                {formatNumber(account.total_output_tokens)}
-                                            </td>
-                                            <td className="py-2.5 px-3 text-right font-mono text-sky-600 dark:text-sky-400">
-                                                {formatNumber(account.total_cached_tokens)}
-                                            </td>
-                                            <td className="py-2.5 px-3 text-right font-mono font-semibold text-gray-900 dark:text-base-content">
-                                                {formatNumber(account.total_tokens)}
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                )}
-
                 {/* 自定义模型价格模态框 */}
                 <PricingModal
                     isOpen={showPricingModal}
@@ -1733,9 +1552,5 @@ const TokenStats: React.FC = () => {
         </div>
     );
 };
-
-function displayModelKeysOrAccounts(viewMode: ViewMode, allModels: string[], allAccounts: string[]): string[] {
-    return viewMode === 'model' ? allModels : allAccounts;
-}
 
 export default TokenStats;

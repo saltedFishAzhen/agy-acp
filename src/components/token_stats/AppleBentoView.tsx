@@ -6,7 +6,6 @@ import {
     Cpu,
     Sparkles,
     ArrowUpRight,
-    Users,
     Flame,
     Calendar,
 } from 'lucide-react';
@@ -24,7 +23,7 @@ import {
 import { HourlyUsagePoint } from './HourlyTrendBarCard';
 import { ModelShareItem } from './TopModelsShareCard';
 import { DayUsagePoint } from './ActivityHeatmapCard';
-import { AccountTokenStats, TokenStatsAggregated } from '../../pages/TokenStats';
+import { TokenStatsAggregated } from '../../pages/TokenStats';
 import { formatTokenStatsAxisTick } from '../../utils/tokenStatsRange';
 
 interface TokenStatsSummary {
@@ -34,7 +33,6 @@ interface TokenStatsSummary {
     total_reasoning_tokens?: number;
     total_tokens: number;
     total_requests: number;
-    unique_accounts: number;
     avg_ttft_ms?: number;
 }
 
@@ -44,12 +42,8 @@ interface AppleBentoViewProps {
     hourlyData: HourlyUsagePoint[];
     timelineData?: TokenStatsAggregated[];
     modelShareItems: ModelShareItem[];
-    accountData: AccountTokenStats[];
     displayModelTrendData: any[];
-    displayAccountTrendData: any[];
     allModels: string[];
-    allAccounts: string[];
-    viewMode: 'model' | 'account';
     metricType: 'tokens' | 'cost';
     chartType: 'bar' | 'area';
     timeRange: 'minute' | 'hourly' | 'daily' | 'weekly' | 'all';
@@ -59,7 +53,6 @@ interface AppleBentoViewProps {
     formatCurrency: (n: number) => string;
     switchChartType: (t: 'bar' | 'area') => void;
     switchMetricType: (m: 'tokens' | 'cost') => void;
-    switchViewMode: (v: 'model' | 'account') => void;
     setShowPricingModal: (s: boolean) => void;
     customTooltip: React.FC<any>;
 }
@@ -72,12 +65,8 @@ export const AppleBentoView: React.FC<AppleBentoViewProps> = ({
     hourlyData,
     timelineData,
     modelShareItems,
-    accountData,
     displayModelTrendData,
-    displayAccountTrendData,
     allModels,
-    allAccounts,
-    viewMode,
     metricType,
     chartType,
     timeRange,
@@ -87,7 +76,6 @@ export const AppleBentoView: React.FC<AppleBentoViewProps> = ({
     formatCurrency,
     switchChartType,
     switchMetricType,
-    switchViewMode,
     setShowPricingModal,
     customTooltip: CustomTrendTooltip,
 }) => {
@@ -243,11 +231,11 @@ export const AppleBentoView: React.FC<AppleBentoViewProps> = ({
         return sorted.slice(0, 5);
     }, [modelShareItems]);
 
-    // 计算账号消耗排行 Top 5
-    const topAccounts = useMemo(() => {
-        const sorted = [...accountData].sort((a, b) => b.total_tokens - a.total_tokens);
+    // 计算模型调用次数排行 Top 5
+    const topModelsByRequests = useMemo(() => {
+        const sorted = [...modelShareItems].sort((a, b) => b.request_count - a.request_count);
         return sorted.slice(0, 5);
-    }, [accountData]);
+    }, [modelShareItems]);
 
     // 计算输入输出比例 (Apple 环形/条形对比，做历史数据兼容)
     const inOutRatio = useMemo(() => {
@@ -586,7 +574,7 @@ export const AppleBentoView: React.FC<AppleBentoViewProps> = ({
                     <div className="bg-white/95 dark:bg-base-100 backdrop-blur-xl rounded-2xl p-4 sm:p-5 border border-black/[0.05] dark:border-base-200 shadow-sm flex flex-col justify-between transition-all hover:shadow-md relative overflow-hidden group">
                         <div className="flex items-start justify-between">
                             <span className="text-[11px] font-semibold text-[#af52de] tracking-wider uppercase">
-                                {t('token_stats.active_network', '活跃调度网络')}
+                                {t('token_stats.active_ecosystem', '活跃生态')}
                             </span>
                             {/* 右上方：真实请求交互 Sparkline */}
                             <div className="w-[100px] h-[34px] shrink-0 relative">
@@ -637,10 +625,10 @@ export const AppleBentoView: React.FC<AppleBentoViewProps> = ({
                             <div className="flex items-baseline gap-3">
                                 <div className="flex items-baseline gap-1">
                                     <span className="text-3xl font-extrabold tracking-tight text-gray-900 dark:text-white font-mono leading-none">
-                                        {summary.unique_accounts}
+                                        {formatNumber(summary.total_requests)}
                                     </span>
                                     <span className="text-[11px] font-medium text-gray-400">
-                                        {t('token_stats.account', '账号')}
+                                        {t('token_stats.requests_unit', '次请求')}
                                     </span>
                                 </div>
                                 <div className="flex items-baseline gap-1">
@@ -849,13 +837,13 @@ export const AppleBentoView: React.FC<AppleBentoViewProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between text-[11px] font-mono text-gray-400 dark:text-gray-500 pt-2 border-t border-black/[0.03] dark:border-base-200">
-                        <span>{t('token_stats.pipeline_accel', 'Antigravity 智能流水线加速')}</span>
+                        <span>{t('token_stats.pipeline_accel', 'Agy ACP 智能流水线加速')}</span>
                         <span className="text-emerald-500">{t('token_stats.high_avail_ready', '高可用负载就绪')}</span>
                     </div>
                 </div>
             </div>
 
-            {/* ================= 3. Apple Bento 经典 50/50 严格对齐双栏 (模型负载 & 账号排位) ================= */}
+            {/* ================= 3. Apple Bento 经典 50/50 严格对齐双栏 (模型负载 & 调用次数) ================= */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 {/* 左卡：核心模型负载分布 (Apple HIG 渐进条) */}
                 <div className="bg-white/90 dark:bg-base-100 backdrop-blur-xl rounded-3xl p-5 border border-black/[0.04] dark:border-base-200 shadow-sm flex flex-col justify-between h-[310px]">
@@ -926,41 +914,39 @@ export const AppleBentoView: React.FC<AppleBentoViewProps> = ({
                     </div>
                 </div>
 
-                {/* 右卡：账号活跃排行 (等高 310px 1:1 对齐) */}
+                {/* 右卡：模型请求次数榜 (等高 310px 1:1 对齐) */}
                 <div className="bg-white/90 dark:bg-base-100 backdrop-blur-xl rounded-3xl p-5 border border-black/[0.04] dark:border-base-200 shadow-sm flex flex-col justify-between h-[310px]">
                     <div className="flex items-center justify-between pb-3 border-b border-black/[0.03] dark:border-base-200">
                         <div className="flex items-center gap-2">
                             <div className="w-6 h-6 rounded-full bg-[#af52de]/10 dark:bg-[#af52de]/20 flex items-center justify-center text-[#af52de]">
-                                <Users className="w-3.5 h-3.5" />
+                                <TrendingUp className="w-3.5 h-3.5" />
                             </div>
                             <span className="text-sm font-semibold tracking-tight text-gray-900 dark:text-base-content">
-                                {t('token_stats.top_accounts_title', '活跃账号消耗榜')}
+                                {t('token_stats.top_models_requests_title', '模型请求次数榜')}
                             </span>
                         </div>
                         <span className="text-xs font-mono text-gray-400 dark:text-gray-500">
-                            {t('token_stats.accounts_count', '共 {{count}} 个账号', { count: accountData.length })}
+                            {t('token_stats.models_count', '共 {{count}} 个模型', { count: modelShareItems.length })}
                         </span>
                     </div>
 
-                    {/* 列表区 */}
                     <div className="flex-1 flex flex-col justify-around py-2">
-                        {topAccounts.length === 0 ? (
+                        {topModelsByRequests.length === 0 ? (
                             <div className="text-center text-xs text-gray-400 dark:text-gray-500 py-6">
-                                {t('token_stats.no_account_activity', '暂无账号调用')}
+                                {t('token_stats.no_model_activity', '暂无模型活动')}
                             </div>
                         ) : (
-                            topAccounts.map((acc, idx) => {
-                                const total = accountData.reduce((sum, a) => sum + a.total_tokens, 0);
-                                const pct = total > 0 ? (acc.total_tokens / total) * 100 : 0;
-                                const shortEmail = acc.account_email.split('@')[0];
+                            topModelsByRequests.map((item, idx) => {
+                                const total = modelShareItems.reduce((sum, m) => sum + m.request_count, 0);
+                                const pct = total > 0 ? (item.request_count / total) * 100 : 0;
                                 return (
-                                    <div key={acc.account_email} className="flex items-center justify-between gap-3 text-xs">
+                                    <div key={item.model} className="flex items-center justify-between gap-3 text-xs">
                                         <div className="flex items-center gap-2 min-w-0 flex-1">
                                             <span className="w-5 h-5 rounded-full bg-gray-100 dark:bg-base-200 text-gray-600 dark:text-gray-300 flex items-center justify-center font-mono text-[10px] font-semibold flex-shrink-0">
                                                 {idx + 1}
                                             </span>
-                                            <span className="font-mono text-gray-800 dark:text-gray-200 truncate text-[11.5px]" title={acc.account_email}>
-                                                {shortEmail}
+                                            <span className="font-mono text-gray-800 dark:text-gray-200 truncate text-[11.5px]" title={item.model}>
+                                                {item.model}
                                             </span>
                                         </div>
                                         <div className="w-28 sm:w-36 h-2 bg-gray-100 dark:bg-base-200 rounded-full overflow-hidden flex-shrink-0">
@@ -973,10 +959,10 @@ export const AppleBentoView: React.FC<AppleBentoViewProps> = ({
                                         </div>
                                         <div className="w-20 text-right font-mono flex items-baseline justify-end gap-1.5 flex-shrink-0">
                                             <span className="text-gray-900 dark:text-base-content font-semibold">
-                                                {formatNumber(acc.total_tokens)}
+                                                {formatNumber(item.request_count)}
                                             </span>
                                             <span className="text-[10px] text-gray-400">
-                                                {acc.request_count} {t('token_stats.times', '次')}
+                                                {pct.toFixed(0)}%
                                             </span>
                                         </div>
                                     </div>
@@ -986,8 +972,8 @@ export const AppleBentoView: React.FC<AppleBentoViewProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between text-[11px] font-mono text-gray-400 dark:text-gray-500 pt-2.5 border-t border-black/[0.03] dark:border-base-200">
-                        <span>{t('token_stats.account_isolation', '账号层级隔离安全')}</span>
-                        <span>{t('token_stats.hit_accounts_count', '总命中账号: {{count}}', { count: accountData.length })}</span>
+                        <span>{t('token_stats.requests', '请求数')}</span>
+                        <span>{t('token_stats.total_requests_count', '共 {{count}} 次请求', { count: modelShareItems.reduce((sum, m) => sum + m.request_count, 0) })}</span>
                     </div>
                 </div>
             </div>
@@ -1000,13 +986,9 @@ export const AppleBentoView: React.FC<AppleBentoViewProps> = ({
                             <TrendingUp className="w-3.5 h-3.5" />
                         </div>
                         <span className="text-sm font-semibold tracking-tight text-gray-900 dark:text-base-content">
-                            {viewMode === 'model'
-                                ? metricType === 'cost'
-                                    ? t('token_stats.model_cost_trend_evolution', '分模型支出时序演进')
-                                    : t('token_stats.model_token_trend_evolution', '分模型 Token 吞吐演进')
-                                : metricType === 'cost'
-                                    ? t('token_stats.account_cost_trend_evolution', '分账号支出时序演进')
-                                    : t('token_stats.account_token_trend_evolution', '分账号 Token 吞吐演进')}
+                            {metricType === 'cost'
+                                ? t('token_stats.model_cost_trend_evolution', '分模型支出时序演进')
+                                : t('token_stats.model_token_trend_evolution', '分模型 Token 吞吐演进')}
                         </span>
                     </div>
 
@@ -1044,30 +1026,15 @@ export const AppleBentoView: React.FC<AppleBentoViewProps> = ({
                             </button>
                         </div>
 
-                        {/* 模型 / 账号 */}
-                        <div className="flex bg-gray-100/90 dark:bg-base-200 border border-gray-200/80 dark:border-base-300 rounded-full p-0.5 text-xs">
-                            <button
-                                onClick={() => switchViewMode('model')}
-                                className={`px-3 py-1 rounded-full transition-all font-medium ${viewMode === 'model' ? 'bg-white dark:bg-base-100 text-gray-900 dark:text-base-content shadow-sm' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-base-content'}`}
-                            >
-                                {t('token_stats.by_model', '按模型')}
-                            </button>
-                            <button
-                                onClick={() => switchViewMode('account')}
-                                className={`px-3 py-1 rounded-full transition-all font-medium ${viewMode === 'account' ? 'bg-white dark:bg-base-100 text-gray-900 dark:text-base-content shadow-sm' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-base-content'}`}
-                            >
-                                {t('token_stats.by_account_view', '按账号')}
-                            </button>
-                        </div>
                     </div>
                 </div>
 
                 <div className="h-64">
                     <ResponsiveContainer width="100%" height="100%">
                         {chartType === 'area' ? (
-                            <AreaChart data={viewMode === 'model' ? displayModelTrendData : displayAccountTrendData}>
+                            <AreaChart data={displayModelTrendData}>
                                 <defs>
-                                    {(viewMode === 'model' ? allModels : allAccounts).map((key, i) => (
+                                    {allModels.map((key, i) => (
                                         <linearGradient key={`apple-grad-${key}`} id={`apple-grad-${i}`} x1="0" y1="0" x2="0" y2="1">
                                             <stop offset="5%" stopColor={CHART_PALETTE[i % CHART_PALETTE.length]} stopOpacity={0.35} />
                                             <stop offset="95%" stopColor={CHART_PALETTE[i % CHART_PALETTE.length]} stopOpacity={0.0} />
@@ -1089,7 +1056,7 @@ export const AppleBentoView: React.FC<AppleBentoViewProps> = ({
                                     tickLine={false}
                                 />
                                 <Tooltip content={<CustomTrendTooltip />} />
-                                {(viewMode === 'model' ? allModels : allAccounts).map((key, i) => (
+                                {allModels.map((key, i) => (
                                     <Area
                                         key={key}
                                         type="monotone"
@@ -1103,7 +1070,7 @@ export const AppleBentoView: React.FC<AppleBentoViewProps> = ({
                                 ))}
                             </AreaChart>
                         ) : (
-                            <BarChart data={viewMode === 'model' ? displayModelTrendData : displayAccountTrendData}>
+                            <BarChart data={displayModelTrendData}>
                                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(150, 150, 150, 0.1)" />
                                 <XAxis
                                     dataKey="period"
@@ -1119,7 +1086,7 @@ export const AppleBentoView: React.FC<AppleBentoViewProps> = ({
                                     tickLine={false}
                                 />
                                 <Tooltip content={<CustomTrendTooltip />} cursor={{ fill: 'rgba(150, 150, 150, 0.05)' }} />
-                                {(viewMode === 'model' ? allModels : allAccounts).map((key, i) => (
+                                {allModels.map((key, i) => (
                                     <Bar
                                         key={key}
                                         dataKey={key}

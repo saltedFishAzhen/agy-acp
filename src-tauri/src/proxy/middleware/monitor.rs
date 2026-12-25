@@ -809,7 +809,6 @@ fn consolidate_non_streaming_response(
     raw_json: &Value,
     log: &ProxyRequestLog,
     headers_map: &serde_json::Map<String, Value>,
-    upstream_attempts: Option<Vec<crate::proxy::upstream::client::FallbackAttemptLog>>,
 ) -> Option<Value> {
     // 若本就已是统一的 consolidated 格式 (例如带有顶层 thinking/tool_calls 且无 choices/candidates)，直接返回 None
     if (raw_json.get("thinking").is_some()
@@ -998,7 +997,6 @@ fn consolidate_non_streaming_response(
         "norm_ms",
         "thinking_ms",
         "ttft_ms",
-        "ttft_overhead_ms",
         "stream_ms",
         "total_ms",
     ] {
@@ -1023,26 +1021,6 @@ fn consolidate_non_streaming_response(
                     timing_obj.insert("ttft_s".to_string(), serde_json::json!(n / 1000.0));
                 }
             }
-        }
-    }
-    if let (Some(ttft), Some(overhead)) = (
-        timing_obj.get("ttft_s").and_then(|v| v.as_f64()),
-        timing_obj.get("ttft_overhead_s").and_then(|v| v.as_f64()),
-    ) {
-        if ttft > 0.0 && overhead > 0.0 {
-            timing_obj.insert(
-                "ttft_total_wait_s".to_string(),
-                serde_json::json!(ttft + overhead),
-            );
-        }
-    }
-
-    if let Some(attempts) = upstream_attempts {
-        if !attempts.is_empty() {
-            timing_obj.insert(
-                "ttft_attempts".to_string(),
-                serde_json::to_value(&attempts).unwrap_or(serde_json::Value::Null),
-            );
         }
     }
     if !timing_obj.contains_key("total_s") {
@@ -1226,9 +1204,7 @@ pub async fn monitor_middleware(
         .await;
     let upstream_request_body = upstream_holder.take();
     let upstream_request_headers = upstream_holder.take_headers();
-    let upstream_attempts = upstream_holder.take_attempts();
-    let captured_account_email = upstream_holder.take_account_email();
-    let captured_account_id = upstream_holder.take_account_id();
+    let account_email = upstream_holder.take_account_email();
     let response_headers_json =
         crate::proxy::payload_audit::headers_to_redacted_json(response.headers());
 
@@ -1258,23 +1234,6 @@ pub async fn monitor_middleware(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-
-    // Extract account email from X-Account-Email header, falling back to upstream capture
-    let header_account_email = response
-        .headers()
-        .get("X-Account-Email")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-    let account_email = resolve_logged_account_email(
-        header_account_email,
-        captured_account_email,
-        captured_account_id.as_deref(),
-        |aid| {
-            crate::modules::account::load_account(aid)
-                .ok()
-                .map(|acc| acc.email)
-        },
-    );
 
     // Extract mapped model from X-Mapped-Model header if present
     let mapped_model = response
@@ -1357,7 +1316,6 @@ pub async fn monitor_middleware(
         let mut stream = body.into_data_stream();
         let (tx, rx) = tokio::sync::mpsc::channel(64);
         let start_instant = start;
-        let mut attempts_for_stream = upstream_attempts.clone();
 
         tokio::spawn(async move {
             let stream_start = std::time::Instant::now();
@@ -1452,28 +1410,12 @@ pub async fn monitor_middleware(
                     }
                 }
             }
-            // 5. 再次兜底使用生效端点尝试的 duration_s
-            if final_ttft_ms.is_none() {
-                if let Some(attempts) = &attempts_for_stream {
-                    if let Some(eff) = attempts.iter().find(|a| a.is_effective) {
-                        if eff.duration_s > 0.0 {
-                            final_ttft_ms = Some(eff.duration_s * 1000.0);
-                        }
-                    }
-                }
-            }
-
             // 回填真实 TTFT 到响应头，彻底消除 -1.000
             if let Some(ttft_ms) = final_ttft_ms {
                 headers_map.insert(
                     "x-timing-ttft-ms".to_string(),
                     serde_json::json!(format!("{:.3}", ttft_ms)),
                 );
-                if let Some(ref mut attempts) = attempts_for_stream {
-                    if let Some(eff) = attempts.iter_mut().find(|a| a.is_effective) {
-                        eff.duration_s = ttft_ms / 1000.0;
-                    }
-                }
             } else if headers_map
                 .get("x-timing-ttft-ms")
                 .and_then(|v| v.as_str())
@@ -1884,47 +1826,15 @@ pub async fn monitor_middleware(
                         timing_obj.insert("thinking_s".to_string(), serde_json::json!(n / 1000.0));
                     }
                 }
-                let mut ttft_val = 0.0;
                 if let Some(ttft_ms) = final_ttft_ms {
-                    ttft_val = ttft_ms / 1000.0;
-                    timing_obj.insert("ttft_s".to_string(), serde_json::json!(ttft_val));
+                    timing_obj.insert("ttft_s".to_string(), serde_json::json!(ttft_ms / 1000.0));
                 } else if let Some(ttft) =
                     headers_map.get("x-timing-ttft-ms").and_then(|v| v.as_str())
                 {
                     if let Ok(n) = ttft.parse::<f64>() {
                         if n > 0.0 {
-                            ttft_val = n / 1000.0;
-                            timing_obj.insert("ttft_s".to_string(), serde_json::json!(ttft_val));
+                            timing_obj.insert("ttft_s".to_string(), serde_json::json!(n / 1000.0));
                         }
-                    }
-                }
-                if let Some(oh) = headers_map
-                    .get("x-timing-ttft-overhead-ms")
-                    .and_then(|v| v.as_str())
-                {
-                    if let Ok(n) = oh.parse::<f64>() {
-                        let overhead_s = n / 1000.0;
-                        if overhead_s > 0.0 {
-                            timing_obj.insert(
-                                "ttft_overhead_s".to_string(),
-                                serde_json::json!(overhead_s),
-                            );
-                            if ttft_val > 0.0 {
-                                timing_obj.insert(
-                                    "ttft_total_wait_s".to_string(),
-                                    serde_json::json!(ttft_val + overhead_s),
-                                );
-                            }
-                        }
-                    }
-                }
-
-                if let Some(attempts) = attempts_for_stream {
-                    if !attempts.is_empty() {
-                        timing_obj.insert(
-                            "ttft_attempts".to_string(),
-                            serde_json::to_value(&attempts).unwrap_or(serde_json::Value::Null),
-                        );
                     }
                 }
                 timing_obj.insert(
@@ -2172,12 +2082,9 @@ pub async fn monitor_middleware(
                             .or_else(|| Some(s.to_string()));
                     } else if let Ok(json) = serde_json::from_str::<Value>(&s) {
                         // 🌟 非流式响应入库统一转换为满血简要版 (包含网关权威签名回填与防雪崩确定性 Tool ID)
-                        if let Some(canonical) = consolidate_non_streaming_response(
-                            &json,
-                            &log,
-                            &headers_map,
-                            upstream_attempts.clone(),
-                        ) {
+                        if let Some(canonical) =
+                            consolidate_non_streaming_response(&json, &log, &headers_map)
+                        {
                             log.response_body = serde_json::to_string_pretty(&canonical)
                                 .ok()
                                 .or_else(|| Some(s.to_string()));
@@ -2249,30 +2156,6 @@ pub async fn monitor_middleware(
     }
 }
 
-fn resolve_logged_account_email(
-    header_email: Option<String>,
-    captured_email: Option<String>,
-    captured_account_id: Option<&str>,
-    resolve_by_id: impl FnOnce(&str) -> Option<String>,
-) -> Option<String> {
-    header_email
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            captured_email
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| {
-            captured_account_id
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .and_then(resolve_by_id)
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::next_chunk_while_receiver_open;
@@ -2296,6 +2179,7 @@ mod tests {
         let guard = crate::modules::config::TestDataDirGuard::new("monitor_custom_tool");
         let state =
             crate::proxy::server::admin_parity_tests::build_test_app_state(guard.dir.clone());
+        crate::modules::proxy_db::init_db().unwrap();
         state.monitor.set_enabled(true);
         let monitor = state.monitor.clone();
         let app = Router::new().route("/v1/responses", post(|| async {
@@ -2349,6 +2233,7 @@ mod tests {
         let guard = crate::modules::config::TestDataDirGuard::new("monitor_claude_tool");
         let state =
             crate::proxy::server::admin_parity_tests::build_test_app_state(guard.dir.clone());
+        crate::modules::proxy_db::init_db().unwrap();
         state.monitor.set_enabled(true);
         let monitor = state.monitor.clone();
         let mut stream_state = StreamingState::new();
@@ -2876,42 +2761,6 @@ mod tests {
         assert_eq!(
             resp_chunked_err.status(),
             axum::http::StatusCode::PAYLOAD_TOO_LARGE
-        );
-    }
-
-    #[test]
-    fn test_resolve_logged_account_email_falls_back_to_captured_account() {
-        assert_eq!(
-            super::resolve_logged_account_email(
-                Some("hdr@example.com".to_string()),
-                Some("cap@example.com".to_string()),
-                Some("acc-1"),
-                |_| Some("id@example.com".to_string()),
-            ),
-            Some("hdr@example.com".to_string())
-        );
-
-        assert_eq!(
-            super::resolve_logged_account_email(
-                None,
-                Some("cap@example.com".to_string()),
-                Some("acc-1"),
-                |_| Some("id@example.com".to_string()),
-            ),
-            Some("cap@example.com".to_string())
-        );
-
-        assert_eq!(
-            super::resolve_logged_account_email(
-                Some("   ".to_string()),
-                None,
-                Some("acc-42"),
-                |id| {
-                    assert_eq!(id, "acc-42");
-                    Some("resolved@example.com".to_string())
-                },
-            ),
-            Some("resolved@example.com".to_string())
         );
     }
 }

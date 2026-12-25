@@ -20,8 +20,8 @@ function deferred<T>() {
 const fixture = () => ({
     config_revision: 1, theme: 'light', language: 'en',
     proxy: { api_key: 'synthetic-key', port: 8045, custom_mapping: {},
-        proxy_pool: { proxies: [], account_bindings: {} },
-        upload_timeouts: { extra_wait_ratio: 5 }, stream_timeouts: { initial_ttft_secs: 300 },
+        blocked_models: [], request_timeout: 120,
+        stream_timeouts: { initial_ttft_secs: 300 },
     },
 } as unknown as AppConfig);
 
@@ -84,13 +84,13 @@ await test('binding command and a queued theme change preserve both changes', as
     await coordinator.load();
     const command = coordinator.mutate(async () => {
         await binding.promise;
-        disk.proxy.proxy_pool!.account_bindings = { account: 'proxy' };
+        disk.proxy.blocked_models = ['model-a'];
         disk.config_revision!++;
     });
     const theme = coordinator.update(current => ({ ...current, theme: 'dark' }));
     binding.resolve();
     await Promise.all([command, theme]);
-    assert(disk.proxy.proxy_pool!.account_bindings?.account === 'proxy', 'theme reverted binding');
+    assert(disk.proxy.blocked_models?.[0] === 'model-a', 'theme reverted concurrent config mutation');
     assert(disk.theme === 'dark', 'queued theme was lost');
 });
 
@@ -150,9 +150,9 @@ await test('a combined timeout reset is one write with both groups', async () =>
     }, () => {});
     await coordinator.load();
     await coordinator.update(current => ({ ...current, proxy: { ...current.proxy,
-        upload_timeouts: { extra_wait_ratio: 0.4 }, stream_timeouts: { initial_ttft_secs: 180 },
+        request_timeout: 180, stream_timeouts: { initial_ttft_secs: 180 },
     } }));
-    assert(writes === 1 && disk.proxy.upload_timeouts?.extra_wait_ratio === 0.4 &&
+    assert(writes === 1 && disk.proxy.request_timeout === 180 &&
         disk.proxy.stream_timeouts?.initial_ttft_secs === 180, 'timeout reset was split');
 });
 
@@ -193,11 +193,11 @@ await test('dirty draft survives disjoint publication and gets the canonical rev
     const base = fixture();
     const draft = { ...base, language: 'zh' };
     const source = { ...base, config_revision: 2, proxy: { ...base.proxy,
-        proxy_pool: { ...base.proxy.proxy_pool!, account_bindings: { account: 'proxy' } },
+        custom_mapping: { 'model-a': 'gemini-a' },
     } };
     const rebased = rebaseConfigDraft({ base, draft, conflict: null }, source);
     assert(!rebased.conflict && rebased.draft.language === 'zh', 'dirty field lost');
-    assert(rebased.draft.config_revision === 2 && rebased.draft.proxy.proxy_pool!.account_bindings?.account === 'proxy', 'canonical update lost');
+    assert(rebased.draft.config_revision === 2 && rebased.draft.proxy.custom_mapping?.['model-a'] === 'gemini-a', 'canonical update lost');
     const saved = { ...rebased.draft, config_revision: 3 };
     const confirmed = rebaseConfigDraft(rebased, saved);
     assert(!confirmed.conflict && confirmed.draft.config_revision === 3, 'own save left a stale draft');
@@ -221,21 +221,21 @@ await test('sequential mutate followed by save uses refreshed revision without C
     }, () => {});
     await coordinator.load();
 
-    // Simulate model mapping / preferred account / security update bumping revision on disk
+    // Simulate a dedicated command update bumping revision on disk
     await coordinator.mutate(async () => {
         disk = {
             ...disk,
             config_revision: disk.config_revision! + 1,
-            proxy: { ...disk.proxy, preferred_account_id: 'acc-42' },
+            proxy: { ...disk.proxy, blocked_models: ['model-b'] },
         };
     });
     assert(coordinator.current?.config_revision === 2, 'mutate did not refresh UI revision');
-    assert(coordinator.current?.proxy.preferred_account_id === 'acc-42', 'mutate did not refresh canonical proxy state');
+    assert(coordinator.current?.proxy.blocked_models?.[0] === 'model-b', 'mutate did not refresh canonical proxy state');
 
     // Immediate subsequent full snapshot save using coordinator.current must succeed
     await coordinator.save({ ...coordinator.current!, theme: 'dark' });
     assert(disk.config_revision === 3 && disk.theme === 'dark', 'save after mutate failed or lost theme');
-    assert(disk.proxy.preferred_account_id === 'acc-42', 'save after mutate lost mutated proxy field');
+    assert(disk.proxy.blocked_models?.[0] === 'model-b', 'save after mutate lost mutated proxy field');
 });
 
 await test('failed mutate recovers canonical snapshot and leaves coordinator usable for subsequent save', async () => {

@@ -332,7 +332,7 @@ export const UpdateNotification: React.FC<UpdateNotificationProps> = ({
             </p>
             {updateState === 'brew' && (
               <code className="block mt-2 px-2.5 py-1.5 rounded-lg bg-black/5 dark:bg-white/10 font-mono text-[11px] text-gray-700 dark:text-gray-200 break-all">
-                brew upgrade --cask antigravity-tools
+                brew upgrade --cask agy-acp
               </code>
             )}
           </div>

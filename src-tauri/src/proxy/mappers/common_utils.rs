@@ -231,21 +231,11 @@ pub fn resolve_request_config(
         );
     }
 
-    // [FIX #4160] 非联网请求的 requestType 可配置（agent/standard/none）：
-    // Antigravity CLI 1.5.17+ 对 custom-agent 请求按 4× 配额计费，
-    // 用户可通过 experimental.request_type_mode 切换为 standard/none 以按 1× 计费
-    let request_type_mode = crate::proxy::config::get_request_type_mode();
-    let non_networking_request_type = match request_type_mode.as_str() {
-        "standard" => "standard",
-        "none" => "none",
-        _ => "agent",
-    };
-
     let request_config = RequestConfig {
         request_type: if enable_networking {
             "web_search".to_string()
         } else {
-            non_networking_request_type.to_string()
+            "agent".to_string()
         },
         inject_google_search: enable_networking,
         final_model,
@@ -2424,27 +2414,6 @@ pub fn is_model_compatible(cached: &str, target: &str) -> bool {
     false
 }
 
-/// 解析官方客户端指纹，返回 `(userAgent, ideType)`。
-///
-/// 官方 Go Worker 中**企业 / GCP 账号**（非 `@gmail.com` / `@googlemail.com` 邮箱）
-/// 使用 `jetski` 指纹，其余使用 `antigravity`。
-///
-/// **三个适配器必须共用本函数** —— 否则同一账号经不同协议入口会产出不同指纹。
-/// 历史缺陷：jetski 仿真只实现在 Gemini 路径，Claude / OpenAI 路径硬编码
-/// `"antigravity"`，导致企业账号发生指纹漂移。
-pub fn resolve_official_fingerprint(
-    token: Option<&crate::proxy::token_manager::ProxyToken>,
-) -> (&'static str, &'static str) {
-    let is_enterprise = token
-        .map(|t| !t.email.ends_with("@gmail.com") && !t.email.ends_with("@googlemail.com"))
-        .unwrap_or(false);
-    if is_enterprise {
-        ("jetski", "JETSKI")
-    } else {
-        ("antigravity", "ANTIGRAVITY")
-    }
-}
-
 /// 构造官方形态的 requestId：`agent/{conversationId}/{unixMs}/{trajectoryId}/{step}`。
 ///
 /// 官方样本（3 份报文逐字核对），例如：
@@ -2463,9 +2432,8 @@ pub fn resolve_official_fingerprint(
 ///
 /// 本函数**只读 `session_id`，绝不写它**，也**不影响**它的唯一性：
 /// 防主子 agent 并发串话的机制是 `thinking_store::SessionScope`：
-/// 思维库、签名缓存和上游 `sessionId` 走带内容锚点的 `store_key`；
-/// 账号粘性只走 `affinity_key`（有稳定会话身份时不含锚点）。
-/// 出站 requestId 与这两条键是独立通路（全仓无任何代码从 requestId 反推 session）。
+/// 思维库和签名缓存走带内容锚点的 `store_key`。
+/// 出站 requestId 与它是独立通路（全仓无任何代码从 requestId 反推 session）。
 ///
 /// 会话段使用 `session_id` 的**单向哈希派生**而非原文：
 /// - 同一会话稳定（贴近官方 conversationId 语义）；

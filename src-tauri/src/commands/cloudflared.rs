@@ -20,7 +20,7 @@ impl CloudflaredState {
     pub async fn ensure_manager(&self) -> Result<(), String> {
         let mut lock = self.manager.write().await;
         if lock.is_none() {
-            let data_dir = crate::modules::account::get_data_dir()?;
+            let data_dir = crate::modules::data_dir::get_data_dir()?;
             *lock = Some(CloudflaredManager::new(&data_dir));
         }
         Ok(())

@@ -9,7 +9,7 @@
 #
 # 环境变量：
 #   VERSION       指定版本（如 5.0.4），默认取最新 release
-#   INSTALL_DIR   安装目录，默认 $HOME/.local/antigravity-server
+#   INSTALL_DIR   安装目录，默认 $HOME/.local/agy-acp-server
 #   DRY_RUN       设为 1 时只打印将要执行的操作
 #   ASSET_DIR     本地资产目录（测试用），含 headless 包，设置后跳过网络下载
 #   REPO          仓库（默认 saltedFishAzhen/agy-acp；fork 测试时可覆盖）
@@ -58,7 +58,7 @@ Antigravity Headless 安装脚本 (Linux) v${SCRIPT_VERSION}
 
 环境变量：
   VERSION       指定版本（默认最新 release）
-  INSTALL_DIR   安装目录（默认 \$HOME/.local/antigravity-server）
+  INSTALL_DIR   安装目录（默认 \$HOME/.local/agy-acp-server）
   DRY_RUN=1     只打印操作，不实际执行
   ASSET_DIR     本地资产目录（测试用，跳过网络）
   REPO          仓库（默认 saltedFishAzhen/agy-acp）
@@ -76,7 +76,7 @@ for arg in "$@"; do
   esac
 done
 
-INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/antigravity-server}"
+INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/agy-acp-server}"
 
 check_deps() {
   local missing=()
@@ -193,7 +193,7 @@ main() {
   get_version
 
   local base="https://github.com/${REPO}/releases/download/v${RELEASE_VERSION}"
-  local archive="antigravity-server-linux-${ARCH_TAG}.tar.gz"
+  local archive="agy-acp-server-linux-${ARCH_TAG}.tar.gz"
   local checksum="${archive}.sha256"
 
   TMP_DIR=$(mktemp -d)
@@ -210,21 +210,21 @@ main() {
     # DRY_RUN 下不真正解压，造占位以便后续流程继续（不会落到 INSTALL_DIR）
     mkdir -p "$src/dist"
     : > "$src/dist/index.html"
-    : > "$src/antigravity-server"
+    : > "$src/agy-acp-server"
   fi
   [[ -f "$src/dist/index.html" ]] || die "包中缺少 dist/index.html"
-  [[ -f "$src/antigravity-server" ]] || die "包中缺少 antigravity-server"
+  [[ -f "$src/agy-acp-server" ]] || die "包中缺少 agy-acp-server"
 
   run mkdir -p "$INSTALL_DIR"
   # 先写 .new 再原子替换，避免覆盖正在运行的二进制时报 Text file busy
-  local bin_new="${INSTALL_DIR}/antigravity-server.new"
+  local bin_new="${INSTALL_DIR}/agy-acp-server.new"
   if command -v install >/dev/null 2>&1; then
-    run install -m 755 "$src/antigravity-server" "$bin_new"
+    run install -m 755 "$src/agy-acp-server" "$bin_new"
   else
-    run cp "$src/antigravity-server" "$bin_new"
+    run cp "$src/agy-acp-server" "$bin_new"
     run chmod 755 "$bin_new"
   fi
-  run mv -f "$bin_new" "${INSTALL_DIR}/antigravity-server"
+  run mv -f "$bin_new" "${INSTALL_DIR}/agy-acp-server"
   local dist_new="${INSTALL_DIR}/dist.new"
   run rm -rf "$dist_new"
   run cp -r "$src/dist" "$dist_new"
@@ -240,16 +240,16 @@ main() {
   echo "===== 启动说明 ====="
   echo "1) WebUI + API 模式（默认监听 0.0.0.0:8045）："
   echo "   cd '$INSTALL_DIR'"
-  echo "   ABV_API_KEY='your-key' ABV_DATA_DIR='$INSTALL_DIR/data' ./antigravity-server -p 8045"
+  echo "   ABV_API_KEY='your-key' ABV_DATA_DIR='$INSTALL_DIR/data' ./agy-acp-server -p 8045"
   echo ""
   echo "2) 纯代理模式："
-  echo "   ABV_API_KEY='your-key' ./antigravity-server --no-web -p 8045"
+  echo "   ABV_API_KEY='your-key' ./agy-acp-server --no-web -p 8045"
   echo ""
   echo "3) 运行依赖（重要）："
   echo "   该二进制链接了 GTK/WebKit，需系统库。Debian/Ubuntu 安装："
   echo "   sudo apt-get install -y libgtk-3-0 libwebkit2gtk-4.1-0 \\"
   echo "     libjavascriptcoregtk-4.1-0 libsoup-3.0-0 libgdk-pixbuf-2.0-0"
-  echo "   校验: ldd '$INSTALL_DIR/antigravity-server' | grep 'not found' 应为空"
+  echo "   校验: ldd '$INSTALL_DIR/agy-acp-server' | grep 'not found' 应为空"
   echo ""
   echo "4) 安全提示："
   echo "   - headless 默认绑定 0.0.0.0，生产环境务必设置 ABV_API_KEY"

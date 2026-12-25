@@ -1,12 +1,11 @@
-# ACP 上游模式（`agy acp`）
+# ACP 上游（`agy acp`）
 
 ## 这是什么
 
-ACP 模式不再由网关自己拿 OAuth token 请求 Google，而是启动官方 Antigravity CLI 的 `agy acp` 子进程（实测版本 **1.6.4**），通过 ACP 协议（stdio 上的 JSON-RPC）与它通信，把网关请求交给 agy 的 Agent 执行。
+ACP（Agent Client Protocol）是本网关**唯一的上游**：网关启动官方 Antigravity CLI 的 `agy acp` 子进程（实测版本 **1.6.4**），通过 stdio 上的 JSON-RPC 与它通信，把客户端请求交给 agy 的 Agent 执行。旧的 OAuth 账号池直连 Google 模式、账号轮换与上游切换开关均已移除。
 
-- **一个实例只用一个账号**：账号在 agy 自己的配置目录里登录，启用后账号池、轮换和配额调度不参与。
-- **默认不变**：原有 OAuth 模式保留且默认不变；ACP 模式默认关闭，需显式开启。
-- **后台任务不参与**：ACP 模式下网关不会用本地账号做后台额度刷新和定时预热，登录与额度完全由 agy 自己管理。
+- **一个实例用一个 agy 登录账号**：账号在 agy 自己的配置目录（`gemini_dir`）里登录，凭据由 agy 自己读写；网关不再维护 OAuth 账号池、不做账号轮换，也不跑后台账号额度刷新。
+- **无需启用开关**：ACP 始终生效，配置项仅有可执行文件路径和配置目录（`ABV_AGY_PATH` / `ABV_ACP_GEMINI_DIR`）。
 
 ## 官方安装事实
 
@@ -32,25 +31,24 @@ ACP 模式不再由网关自己拿 OAuth token 请求 Google，而是启动官�
 5. **无桌面登录**：运行 `agy acp --login --gemini-dir <目录>`（官方 ACP 文档支持，兼容 SSH）。终端会打印 Google 授权链接，在你自己电脑的浏览器打开完成授权后，把授权码**或落地页完整 URL** 粘回终端回车即可，登录完成后命令自动退出，服务端不需要浏览器或桌面。
 6. **凭据存放**：默认优先写系统密钥环（Linux Secret Service / D-Bus）；没有 D-Bus 会话（无头主机、容器）时回退文件存储，位置为 `<gemini-dir>/antigravity-cli/antigravity-oauth-token`。设 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`（1.6.4 二进制支持）可强制使用文件凭据，Docker compose 已默认开启，确保凭据落在持久卷里。
 
-## 怎么启用
+## 怎么配置与登录
 
 ### 1. 桌面端（GUI）
 
 1. 先安装 agy（Linux/macOS 用官方 `install.sh`；Windows 用官方 `irm https://antigravity.google/cli/install.ps1 | iex`），并用 `agy --version` 确认。
-2. 打开管理界面的 **API 反代** 页面，展开并开启 **ACP 上游 (agy acp)** 卡片。
-3. 可选填写 **agy 可执行文件路径**（留空从 `PATH` 查找 `agy`）和 **agy 独立配置目录**（留空默认 `<数据目录>/acp/gemini`）。
-4. 卡片会显示状态徽标（未启用 / 运行中 / 未登录 / 出错）、agy 版本与模型数；未登录时界面会直接显示可执行的登录命令。把该命令复制到本机终端执行并完成授权后，重启反代服务使 ACP 设置生效（可点卡片上的刷新按钮确认状态变为运行中）。
+2. 打开管理界面的 **API 反代** 页面，找到 **ACP 上游 (agy acp)** 配置卡片。
+3. 可选填写 **agy 可执行文件路径**（留空从 `PATH` 查找 `agy`）和 **agy 独立配置目录**（留空默认 `<数据目录>/acp/gemini`）并保存。
+4. 卡片会显示状态徽标（运行中 / 未登录 / 出错）、agy 版本与模型数；未登录时界面会直接显示可执行的登录命令。把该命令复制到本机终端执行并完成授权后，重启反代服务（可点卡片上的刷新按钮确认状态变为运行中）。
 
 ### 2. 无界面 / Headless / CLI
 
-用环境变量（优先级高于配置文件）：
+用环境变量指定路径（优先级高于配置文件；ACP 无需开关环境变量）：
 
 ```bash
-export ABV_ACP_ENABLED=1
 # 可选，默认从 PATH 找 agy：
-# export ABV_AGY_PATH=/path/to/agy
-# 可选，默认 <数据目录>/acp/gemini（容器内数据目录默认 /root/.antigravity_tools，受 ABV_DATA_DIR 影响）：
-# export ABV_ACP_GEMINI_DIR=/data/acp/gemini
+export ABV_AGY_PATH=/path/to/agy
+# 可选，默认 <数据目录>/acp/gemini（容器内数据目录默认 /root/.agy_acp，受 ABV_DATA_DIR 影响）：
+export ABV_ACP_GEMINI_DIR=/data/acp/gemini
 # 无头 Linux 建议固定使用 gemini_dir 下的文件凭据，并关闭自更新：
 export AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
 export AGY_CLI_DISABLE_AUTO_UPDATE=true
@@ -62,7 +60,6 @@ export AGY_CLI_DISABLE_AUTO_UPDATE=true
 {
   "proxy": {
     "acp": {
-      "enabled": true,
       "agy_path": null,
       "gemini_dir": null
     }
@@ -80,7 +77,7 @@ agy acp --login --gemini-dir "/path/to/acp/gemini"
 
 ### 3. Docker（GHCR 预构建镜像）
 
-镜像由 `.github/workflows/docker.yml`（**Docker Image** 工作流）在 GitHub CI 原生构建（amd64 用 `ubuntu-latest`、arm64 用 `ubuntu-24.04-arm`，不用 QEMU，`USE_MIRROR=false`），每个架构先 `load` 到本地做冒烟测试（`agy --version` 输出 1.6.4；`ABV_ACP_ENABLED=1` 和随机 `API_KEY` 启动未登录容器，限时 `/health` 返回 200，且带 `API_KEY` 请求 `/api/proxy/acp/status` 返回 `enabled=true`、`logged_in=false`、非空 `login_command`），两个架构都通过后才推送并合并多架构清单。镜像地址为 `ghcr.io/<仓库所有者小写>/<仓库名小写>`，本仓库默认 `ghcr.io/saltedfishazhen/agy-acp`。
+镜像由 `.github/workflows/docker.yml`（**Docker Image** 工作流）在 GitHub CI 原生构建（amd64 用 `ubuntu-latest`、arm64 用 `ubuntu-24.04-arm`，不用 QEMU，`USE_MIRROR=false`），每个架构先 `load` 到本地做冒烟测试（`agy --version` 输出 1.6.4；使用随机 `API_KEY` 启动未登录容器，限时 `/health` 返回 200，且带 `API_KEY` 请求 `/api/proxy/acp/status` 返回 `logged_in=false`、非空 `login_command`），两个架构都通过后才推送并合并多架构清单。镜像地址为 `ghcr.io/<仓库所有者小写>/<仓库名小写>`，本仓库默认 `ghcr.io/saltedfishazhen/agy-acp`。
 
 **镜像标签规则**：
 
@@ -102,7 +99,7 @@ docker compose -f docker/docker-compose.acp.yml pull
 
 # 首次登录：用 run 不依赖服务已启动，也不占用宿主端口映射；必须加 --entrypoint agy 覆盖网关 ENTRYPOINT
 docker compose -f docker/docker-compose.acp.yml run --rm --entrypoint agy \
-  antigravity-manager acp --login --gemini-dir /root/.antigravity_tools/acp/gemini
+  agy-acp acp --login --gemini-dir /root/.agy_acp/acp/gemini
 
 # 在本地浏览器完成授权、把授权码（或落地页完整 URL）粘回终端后启动
 docker compose -f docker/docker-compose.acp.yml up -d
@@ -115,8 +112,8 @@ docker compose -f docker/docker-compose.acp.yml up -d
 想换固定标签可在环境或 `.env` 里设 `ACP_IMAGE`（如 `ACP_IMAGE=ghcr.io/saltedfishazhen/agy-acp:sha-<短哈希>`）。若容器已在运行，也可用 `exec` 登录（`exec` 直接执行命令，不需要 `--entrypoint`）：
 
 ```bash
-docker compose -f docker/docker-compose.acp.yml exec antigravity-manager \
-  agy acp --login --gemini-dir /root/.antigravity_tools/acp/gemini
+docker compose -f docker/docker-compose.acp.yml exec agy-acp \
+  agy acp --login --gemini-dir /root/.agy_acp/acp/gemini
 ```
 
 **自行构建镜像**（例如改了本地代码）才使用 `build`：
@@ -132,7 +129,7 @@ docker compose -f docker/docker-compose.acp.yml up -d
 # 第二个账号（端口 8046，项目名 agy-acp-2）
 API_KEY='第二个强密钥' PORT=8046 docker compose -p agy-acp-2 -f docker/docker-compose.acp.yml pull
 API_KEY='第二个强密钥' PORT=8046 docker compose -p agy-acp-2 -f docker/docker-compose.acp.yml run --rm --entrypoint agy \
-  antigravity-manager acp --login --gemini-dir /root/.antigravity_tools/acp/gemini
+  agy-acp acp --login --gemini-dir /root/.agy_acp/acp/gemini
 API_KEY='第二个强密钥' PORT=8046 docker compose -p agy-acp-2 -f docker/docker-compose.acp.yml up -d
 ```
 
@@ -160,13 +157,13 @@ docker build \
 
 ## 支持的能力
 
-- **模型选择**：通过 ACP 的 `model` 配置项选择模型，可选列表来自 agy 当前账号可用的模型（GUI 卡片也会显示模型数）。
+- **模型选择**：通过 ACP 的 `model` 配置项选择模型，可选列表来自 agy 当前登录账号可用的模型目录（`get_acp_status` / `/api/proxy/acp/status` 的 `models` 字段，GUI 卡片也会显示模型数）；网关在此基础上合入自定义模型映射并保留图片生成模型。
 - **思考档位**：映射到 ACP `thought_level`；官方 ACP 支持 `None` / `Low` / `Medium` / `High` / `Extra` / `Max`，具体可选档位取决于当前模型与账号套餐。
 - **工具调用**：通过桥接内置的本地 MCP 服务把客户端工具暴露给 agy，支持工具调用请求、客户端执行结果回传与多轮工具往返。
 - **图片生成**：支持图片生成请求（使用独立的 agent 进程处理）。
 - **音频转写**：支持音频输入（`audio/*` 媒体块）交给模型做转写与理解。
 - **token 计数**：`countTokens` 接口在 ACP 模式下是**本地估算**，不请求 agy；只有生成响应里的 token 用量才来自 agy 上报（`turnUsage` / `usage`）并回填。
-- **预热**：检查 agy 进程、登录状态与目标模型是否可用；只有显式测活（`probe` / `probe_intent`）才真正发起一次低档位生成请求，避免定时预热白白消耗额度。
+- **连通性检查**：检查 agy 进程、登录状态与目标模型是否可用。
 
 ## 明确不支持
 
@@ -185,7 +182,7 @@ docker build \
 - **多个工具调用会逐个执行**：同一轮里模型发出多个工具调用时按串行往返处理，不并行执行，整体耗时随工具调用次数累加。
 - **历史被改写时会新建会话重放**：桥接层按历史前缀指纹复用 ACP 会话；当客户端压缩、编辑或截断历史（或原会话已过期淘汰）导致无法续用时，会新建一个 ACP 会话并重放完整历史。结果正确性不受影响，但首字延迟和上下文开销会上升。
 - **单次工具调用有 180 秒硬超时**：agy 1.6.4 对单次工具调用设了 180 秒硬超时，保活与进度通知都无法延长。网关在 170 秒时主动放弃旧会话，客户端结果晚到时用完整历史新建会话重放，结果不受影响，但要多花一次上下文。
-- **不做本地账号的后台额度刷新与定时预热**：ACP 模式下后台额度刷新和定时预热不会拿本地账号去跑。
+- **不做后台额度刷新**：登录态、额度与限流完全由 agy 及 Google 账号侧管理。
 
 ## 排障
 
@@ -204,7 +201,7 @@ docker build \
   - 登录成功后重启反代服务或容器再重试。
 
 - **容器重启后掉登录**
-  - 确认持久卷挂到了 `/root/.antigravity_tools`，且 `ABV_ACP_GEMINI_DIR` 没有指到卷外路径。
+  - 确认持久卷挂到了 `/root/.agy_acp`，且 `ABV_ACP_GEMINI_DIR` 没有指到卷外路径。
   - 确认容器内 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 生效（compose 已默认设置），避免凭据落进容器临时密钥环。
 
 - **Linux 无头环境 keyring 报错或挂起（`secret keyring is locked`、D-Bus 警告）**

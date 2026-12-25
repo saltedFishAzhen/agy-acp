@@ -1,21 +1,17 @@
 //! 端到端网关链路集成回放与 KV Cache 物理不变性压测
 //!
-//! 覆盖四大核心断言：
+//! 覆盖三个核心断言：
 //! 1. Claude /v1/messages 输入请求归一化与出站体纯净性（绝无安慰剂 XML 摘要注入）
 //! 2. 多轮长上下文 TPU KV Cache 前缀 SHA256 绝对一致性（100% 字节不变，保障 98%+ 命中率）
-//! 3. Balance 模式微小限流就地等待（GraceRetry）与 60s 粘性缓存窗口保持
-//! 4. 四大协议双轨制错误报文结构体完整性（符合标准且不阉割诊断）
+//! 3. 四大协议双轨制错误报文结构体完整性（符合标准且不阉割诊断）
 
-use antigravity_tools_lib::proxy::handlers::common::{
-    build_dual_track_error_with_ua_and_lang, determine_retry_strategy_adaptive, RetryStrategy,
-};
-use antigravity_tools_lib::proxy::mappers::claude::models::ClaudeRequest;
-use antigravity_tools_lib::proxy::mappers::claude::request::transform_claude_request_in;
-use antigravity_tools_lib::proxy::mappers::openai::request::transform_openai_request_with_session;
-use antigravity_tools_lib::proxy::mappers::openai::OpenAIRequest;
+use agy_acp_lib::proxy::handlers::common::build_dual_track_error;
+use agy_acp_lib::proxy::mappers::claude::models::ClaudeRequest;
+use agy_acp_lib::proxy::mappers::claude::request::transform_claude_request_in;
+use agy_acp_lib::proxy::mappers::openai::request::transform_openai_request_with_session;
+use agy_acp_lib::proxy::mappers::openai::OpenAIRequest;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::time::Duration;
 
 #[test]
 fn test_e2e_claude_request_transform_purity_no_placebo_xml() {
@@ -60,15 +56,8 @@ fn test_e2e_claude_request_transform_purity_no_placebo_xml() {
     }))
     .expect("Failed to deserialize ClaudeRequest");
 
-    let transformed = transform_claude_request_in(
-        &req,
-        "antigravity-project-id",
-        false,
-        None,
-        "sess_e2e_test_001",
-        None,
-    )
-    .expect("Claude request transformation should succeed");
+    let transformed = transform_claude_request_in(&req, false, "sess_e2e_test_001")
+        .expect("Claude request transformation should succeed");
 
     let serialized = serde_json::to_string(&transformed).unwrap();
 
@@ -114,15 +103,9 @@ fn test_e2e_multi_turn_kv_cache_prefix_sha256_invariance() {
     }))
     .expect("Failed to deserialize ClaudeRequest round 1");
 
-    let res_round1 = transform_claude_request_in(
-        &req_round1,
-        "antigravity-project-id",
-        false,
-        None,
-        "sess_kv_cache_invariance_test",
-        None,
-    )
-    .expect("Round 1 transformation must succeed");
+    let res_round1 =
+        transform_claude_request_in(&req_round1, false, "sess_kv_cache_invariance_test")
+            .expect("Round 1 transformation must succeed");
 
     let contents_round1 = res_round1["request"]["contents"]
         .as_array()
@@ -159,15 +142,9 @@ fn test_e2e_multi_turn_kv_cache_prefix_sha256_invariance() {
     }))
     .expect("Failed to deserialize ClaudeRequest round 2");
 
-    let res_round2 = transform_claude_request_in(
-        &req_round2,
-        "antigravity-project-id",
-        false,
-        None,
-        "sess_kv_cache_invariance_test",
-        None,
-    )
-    .expect("Round 2 transformation must succeed");
+    let res_round2 =
+        transform_claude_request_in(&req_round2, false, "sess_kv_cache_invariance_test")
+            .expect("Round 2 transformation must succeed");
 
     let contents_round2 = res_round2["request"]["contents"]
         .as_array()
@@ -219,12 +196,9 @@ fn test_e2e_openai_request_transform_purity() {
 
     let (transformed, _mapped, _tokens, _id) = transform_openai_request_with_session(
         &req,
-        "antigravity-project-id",
         "gemini-2.5-flash",
-        None,
         "sess_e2e_openai_001",
         None,
-        false,
         false,
     );
 
@@ -236,91 +210,31 @@ fn test_e2e_openai_request_transform_purity() {
 }
 
 #[test]
-fn test_e2e_balance_mode_inplace_wait_and_grace_retry() {
-    println!("\n=== [E2E-4] Balance 模式微小限流就地等待与 GraceRetry 验证 ===");
-
-    // 场景：上游返回微小 3s 间隔限流
-    let error_3s = r#"{"error":{"code":429,"message":"Quota exceeded. Please wait 3s before retry.","status":"RESOURCE_EXHAUSTED"}}"#;
-
-    let strategy = determine_retry_strategy_adaptive(
-        429, error_3s, None, false, true, // allow_grace_retry = true
-        0,    // attempt = 0
-        6,    // pool_size = 6
-    );
-
-    match strategy {
-        RetryStrategy::GraceRetry(delay) => {
-            // 自然语言 message 解析带有 1000ms 保护 buffer (3000ms + 1000ms = 4000ms)
-            assert_eq!(
-                delay,
-                Duration::from_millis(4000),
-                "GraceRetry must wait exact gap + buffer"
-            );
-            println!(
-                "  -> 成功判定为 GraceRetry: {:?} (微小限流就地等待，不踢号不解绑)",
-                delay
-            );
-        }
-        other => panic!("Expected GraceRetry for 3s gap, got {:?}", other),
-    }
-
-    println!("✅ [E2E-4] 通过：Balance 模式微小限流就地等待机制稳健运行，保留会话粘性。");
-}
-
-#[test]
 fn test_e2e_dual_track_error_structure_integrity() {
     println!("\n=== [E2E-5] 四大协议双轨制错误报文规范与结构完整性验证 ===");
 
     let raw_err = r#"HTTP 404: {"error":{"code":404,"message":"models/gemini-not-exist is not found","status":"NOT_FOUND"}}"#;
 
     // 1. Claude 协议：顶层散开为标准 message/type，UI层双轨诊断完整
-    let claude_err = build_dual_track_error_with_ua_and_lang(
-        "claude",
-        404,
-        "gemini-not-exist",
-        raw_err,
-        None,
-        Some("zh"),
-    );
+    let claude_err = build_dual_track_error("claude", 404, "gemini-not-exist", raw_err);
     assert_eq!(claude_err["type"], "error");
     assert_eq!(claude_err["error"]["code"], "model_not_found");
     assert!(claude_err["error"]["gateway_error"]["diagnosis"].is_string());
     assert_eq!(claude_err["error"]["upstream_error"]["status"], 404);
 
     // 2. OpenAI 协议：顶层散开为标准 error.message, error.type, error.code
-    let openai_err = build_dual_track_error_with_ua_and_lang(
-        "openai",
-        404,
-        "gemini-not-exist",
-        raw_err,
-        None,
-        Some("zh"),
-    );
+    let openai_err = build_dual_track_error("openai", 404, "gemini-not-exist", raw_err);
     assert_eq!(openai_err["error"]["code"], "model_not_found");
     assert!(openai_err["error"]["gateway_error"].is_object());
     assert!(openai_err["error"]["upstream_error"].is_object());
 
     // 3. Responses 协议
-    let resp_err = build_dual_track_error_with_ua_and_lang(
-        "responses",
-        404,
-        "gemini-not-exist",
-        raw_err,
-        None,
-        Some("zh"),
-    );
+    let resp_err = build_dual_track_error("responses", 404, "gemini-not-exist", raw_err);
     assert_eq!(resp_err["error"]["code"], "model_not_found");
     assert!(resp_err["error"]["gateway_error"].is_object());
 
     // 4. Gemini 协议：原生结构保持
-    let gemini_err = build_dual_track_error_with_ua_and_lang(
-        "gemini",
-        404,
-        "gemini-not-exist",
-        raw_err,
-        None,
-        Some("zh"),
-    );
+    let gemini_err = build_dual_track_error("gemini", 404, "gemini-not-exist", raw_err);
     assert_eq!(gemini_err["error"]["code"], 404);
     assert_eq!(gemini_err["error"]["status"], "NOT_FOUND");
     assert!(gemini_err["error"]["gateway_error"].is_object());

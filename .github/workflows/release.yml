@@ -174,12 +174,12 @@ jobs:
         if: matrix.platform == 'macos-latest' && contains(matrix.args, 'universal-apple-darwin')
         run: |
           npm run build
-          cargo build --release --target aarch64-apple-darwin --bin antigravity-server --manifest-path src-tauri/Cargo.toml
-          cargo build --release --target x86_64-apple-darwin --bin antigravity-server --manifest-path src-tauri/Cargo.toml
+          cargo build --release --target aarch64-apple-darwin --bin agy-acp-server --manifest-path src-tauri/Cargo.toml
+          cargo build --release --target x86_64-apple-darwin --bin agy-acp-server --manifest-path src-tauri/Cargo.toml
           mkdir -p src-tauri/target/universal-apple-darwin/release
-          lipo -create -output src-tauri/target/universal-apple-darwin/release/antigravity-server \
-            src-tauri/target/aarch64-apple-darwin/release/antigravity-server \
-            src-tauri/target/x86_64-apple-darwin/release/antigravity-server
+          lipo -create -output src-tauri/target/universal-apple-darwin/release/agy-acp-server \
+            src-tauri/target/aarch64-apple-darwin/release/agy-acp-server \
+            src-tauri/target/x86_64-apple-darwin/release/agy-acp-server
 
       - name: Build the app
         env:
@@ -187,44 +187,44 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri build -- ${{ matrix.args }} ${{ env.PRE_BUNDLE_ARGS }}
 
-      # Headless 产物：复用上一步 tauri build 已编译的 antigravity-server 与已生成的 dist，
+      # Headless 产物：复用上一步 tauri build 已编译的 agy-acp-server 与已生成的 dist，
       # 仅做打包，不重复执行 npm build / cargo build，避免额外 CI 时长。
       - name: Package headless artifact (Linux)
         if: matrix.headless_target && startsWith(matrix.platform, 'ubuntu')
         shell: bash
         run: |
-          BIN="src-tauri/target/release/antigravity-server"
+          BIN="src-tauri/target/release/agy-acp-server"
           # 兜底：tauri build 通常已编译该 bin；若缺失则增量编译（复用 target 缓存，很快）
           if [ ! -f "$BIN" ]; then
             echo "headless binary not found, building it incrementally..."
-            cargo build --release --bin antigravity-server --manifest-path src-tauri/Cargo.toml
+            cargo build --release --bin agy-acp-server --manifest-path src-tauri/Cargo.toml
           fi
           test -f "$BIN" || { echo "::error::headless binary not found at $BIN"; exit 1; }
           mkdir -p dist-headless
           cp "$BIN" dist-headless/
           cp -r dist dist-headless/dist
-          tar -czf "antigravity-server-${{ matrix.headless_target }}.tar.gz" -C dist-headless antigravity-server dist
+          tar -czf "agy-acp-server-${{ matrix.headless_target }}.tar.gz" -C dist-headless agy-acp-server dist
 
       - name: Package headless artifact (Windows)
         if: matrix.headless_target && matrix.platform == 'windows-2025'
         shell: pwsh
         run: |
-          $bin = "src-tauri/target/release/antigravity-server.exe"
+          $bin = "src-tauri/target/release/agy-acp-server.exe"
           if (-not (Test-Path $bin)) {
             Write-Host "headless binary not found, building it incrementally..."
-            cargo build --release --bin antigravity-server --manifest-path src-tauri/Cargo.toml
+            cargo build --release --bin agy-acp-server --manifest-path src-tauri/Cargo.toml
           }
           if (-not (Test-Path $bin)) { throw "headless binary not found at $bin" }
           New-Item -ItemType Directory -Force -Path dist-headless | Out-Null
           Copy-Item -Path $bin -Destination dist-headless/
           Copy-Item -Path dist -Destination dist-headless/dist -Recurse -Force
-          tar -czf "antigravity-server-${{ matrix.headless_target }}.tar.gz" -C dist-headless antigravity-server.exe dist
+          tar -czf "agy-acp-server-${{ matrix.headless_target }}.tar.gz" -C dist-headless agy-acp-server.exe dist
 
       - name: Generate headless SHA256
         if: matrix.headless_target
         shell: bash
         run: |
-          f="antigravity-server-${{ matrix.headless_target }}.tar.gz"
+          f="agy-acp-server-${{ matrix.headless_target }}.tar.gz"
           sha256sum "$f" > "$f.sha256"
           cat "$f.sha256"
 
@@ -234,8 +234,8 @@ jobs:
         with:
           name: release-assets-headless-${{ matrix.headless_target }}
           path: |
-            antigravity-server-${{ matrix.headless_target }}.tar.gz
-            antigravity-server-${{ matrix.headless_target }}.tar.gz.sha256
+            agy-acp-server-${{ matrix.headless_target }}.tar.gz
+            agy-acp-server-${{ matrix.headless_target }}.tar.gz.sha256
           if-no-files-found: error
 
       # 3. 处理 macOS 架构重命名冲突 (解决 422 Already Exists)
@@ -259,9 +259,9 @@ jobs:
           cd src-tauri/target/*/release/bundle/macos/
           
           # 重命名 .app.tar.gz 和 .sig
-          if [ -f "Antigravity Tools.app.tar.gz" ]; then
-            mv "Antigravity Tools.app.tar.gz" "Antigravity Tools_${ARCH}.app.tar.gz"
-            mv "Antigravity Tools.app.tar.gz.sig" "Antigravity Tools_${ARCH}.app.tar.gz.sig"
+          if [ -f "Agy ACP.app.tar.gz" ]; then
+            mv "Agy ACP.app.tar.gz" "Agy ACP_${ARCH}.app.tar.gz"
+            mv "Agy ACP.app.tar.gz.sig" "Agy ACP_${ARCH}.app.tar.gz.sig"
             echo "Renamed assets to append Arch: $ARCH"
           fi
           
@@ -273,7 +273,7 @@ jobs:
           
           if [ -f "$UPDATER_JSON" ]; then
             echo "Updating $UPDATER_JSON to use renamed assets..."
-            sed -i '' "s/Antigravity%20Tools.app.tar.gz/Antigravity%20Tools_${ARCH}.app.tar.gz/g" "$UPDATER_JSON"
+            sed -i '' "s/Agy%20ACP.app.tar.gz/Agy%20ACP_${ARCH}.app.tar.gz/g" "$UPDATER_JSON"
           fi
 
       # 4. 确保 Linux AppImage 包含标准 .DirIcon (解决 AppImageHub FATAL: .DirIcon is missing)
@@ -368,20 +368,20 @@ jobs:
       - name: Build Android ARM64 headless server binary
         run: |
           cd src-tauri
-          cargo ndk -t arm64-v8a build --release --bin antigravity-server
+          cargo ndk -t arm64-v8a build --release --bin agy-acp-server
 
       - name: Package Android ARM64 artifact
         run: |
           mkdir -p dist-android
-          cp src-tauri/target/aarch64-linux-android/release/antigravity-server dist-android/
+          cp src-tauri/target/aarch64-linux-android/release/agy-acp-server dist-android/
           cp -r dist dist-android/dist
-          tar -czvf antigravity-server-android-arm64.tar.gz -C dist-android antigravity-server dist
+          tar -czvf agy-acp-server-android-arm64.tar.gz -C dist-android agy-acp-server dist
 
       - name: Upload Release Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: release-assets-android
-          path: antigravity-server-android-arm64.tar.gz
+          path: agy-acp-server-android-arm64.tar.gz
           if-no-files-found: error
 
   publish-release:
@@ -503,23 +503,23 @@ jobs:
               pub_date: $pub_date,
               platforms: {
                 "darwin-aarch64": {
-                  url: "\($dl)/Antigravity.Tools_aarch64.app.tar.gz",
+                  url: "\($dl)/Agy.ACP_aarch64.app.tar.gz",
                   signature: $mac_a64_sig
                 },
                 "darwin-x86_64": {
-                  url: "\($dl)/Antigravity.Tools_x64.app.tar.gz",
+                  url: "\($dl)/Agy.ACP_x64.app.tar.gz",
                   signature: $mac_x64_sig
                 },
                 "windows-x86_64": {
-                  url: "\($dl)/Antigravity.Tools_\($ver)_x64-setup.exe",
+                  url: "\($dl)/Agy.ACP_\($ver)_x64-setup.exe",
                   signature: $win_nsis_sig
                 },
                 "linux-x86_64": {
-                  url: "\($dl)/Antigravity.Tools_\($ver)_amd64.AppImage",
+                  url: "\($dl)/Agy.ACP_\($ver)_amd64.AppImage",
                   signature: $linux_amd64_sig
                 },
                 "linux-aarch64": {
-                  url: "\($dl)/Antigravity.Tools_\($ver)_aarch64.AppImage",
+                  url: "\($dl)/Agy.ACP_\($ver)_aarch64.AppImage",
                   signature: $linux_a64_sig
                 }
               }
@@ -570,7 +570,7 @@ jobs:
         with:
           allowUpdates: true
           tag: ${{ needs.verify-release-target.outputs.release_tag }}
-          name: ${{ needs.verify-release-target.outputs.is_prerelease == 'true' && format('🧪 [Beta] Antigravity Tools {0}', needs.verify-release-target.outputs.release_tag) || format('🚀 [Tools] Antigravity Tools {0}', needs.verify-release-target.outputs.release_tag) }}
+          name: ${{ needs.verify-release-target.outputs.is_prerelease == 'true' && format('🧪 [Beta] Agy ACP {0}', needs.verify-release-target.outputs.release_tag) || format('🚀 [Tools] Agy ACP {0}', needs.verify-release-target.outputs.release_tag) }}
           bodyFile: "release_notes.md"
           generateReleaseNotes: true
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -587,7 +587,7 @@ jobs:
         with:
           allowUpdates: true
           tag: "preview"
-          name: "🧪 [Beta] Antigravity Tools Preview Channel (${{ needs.verify-release-target.outputs.release_tag }})"
+          name: "🧪 [Beta] Agy ACP Preview Channel (${{ needs.verify-release-target.outputs.release_tag }})"
           body: "Preview Channel build for version ${{ needs.verify-release-target.outputs.release_tag }}. Automatically synced for in-app Beta updater."
           token: ${{ secrets.GITHUB_TOKEN }}
           artifacts: "release-files/*,updater.json"
@@ -621,9 +621,9 @@ jobs:
           IS_PRE: ${{ needs.verify-release-target.outputs.is_prerelease }}
         run: |
           OWNER="${{ github.repository_owner }}"
-          TAGS="${OWNER}/antigravity-manager:${VER}-amd64"
+          TAGS="${OWNER}/agy-acp:${VER}-amd64"
           if [[ "$IS_PRE" != "true" ]]; then
-            TAGS="${TAGS}"$'\n'"${OWNER}/antigravity-manager:latest-amd64"
+            TAGS="${TAGS}"$'\n'"${OWNER}/agy-acp:latest-amd64"
           fi
           {
             echo "DOCKER_TAGS<<EOF"
@@ -666,9 +666,9 @@ jobs:
           IS_PRE: ${{ needs.verify-release-target.outputs.is_prerelease }}
         run: |
           OWNER="${{ github.repository_owner }}"
-          TAGS="${OWNER}/antigravity-manager:${VER}-arm64"
+          TAGS="${OWNER}/agy-acp:${VER}-arm64"
           if [[ "$IS_PRE" != "true" ]]; then
-            TAGS="${TAGS}"$'\n'"${OWNER}/antigravity-manager:latest-arm64"
+            TAGS="${TAGS}"$'\n'"${OWNER}/agy-acp:latest-arm64"
           fi
           {
             echo "DOCKER_TAGS<<EOF"
@@ -703,13 +703,13 @@ jobs:
           VER: ${{ needs.verify-release-target.outputs.release_tag }}
           IS_PRE: ${{ needs.verify-release-target.outputs.is_prerelease }}
         run: |
-          docker buildx imagetools create -t ${{ github.repository_owner }}/antigravity-manager:${VER} \
-            ${{ github.repository_owner }}/antigravity-manager:${VER}-amd64 \
-            ${{ github.repository_owner }}/antigravity-manager:${VER}-arm64
+          docker buildx imagetools create -t ${{ github.repository_owner }}/agy-acp:${VER} \
+            ${{ github.repository_owner }}/agy-acp:${VER}-amd64 \
+            ${{ github.repository_owner }}/agy-acp:${VER}-arm64
 
           # 预发布 Tag (含 '-') 不更新 latest，避免预发布镜像进入正式更新通道
           if [[ "$IS_PRE" != "true" ]]; then
-            docker buildx imagetools create -t ${{ github.repository_owner }}/antigravity-manager:latest \
-              ${{ github.repository_owner }}/antigravity-manager:latest-amd64 \
-              ${{ github.repository_owner }}/antigravity-manager:latest-arm64
+            docker buildx imagetools create -t ${{ github.repository_owner }}/agy-acp:latest \
+              ${{ github.repository_owner }}/agy-acp:latest-amd64 \
+              ${{ github.repository_owner }}/agy-acp:latest-arm64
           fi

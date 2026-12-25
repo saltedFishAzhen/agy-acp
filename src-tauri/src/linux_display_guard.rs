@@ -67,7 +67,7 @@ pub fn is_display_disconnect_message(domain: &str, msg: &str) -> bool {
     // "Fatal IO error 11 (Resource temporarily unavailable) on X server :10."
     // "Fatal IO error 32 (Broken pipe) on X server :10."
     // "Fatal IO error 104 (Connection reset by peer) on X server :10."
-    // "The application 'antigravity-tools' lost its connection to the display :10"
+    // "The application 'agy-acp' lost its connection to the display :10"
     // "X connection to :10 broken (explicit kill or server shutdown)"
     if lower.contains("fatal io error")
         || lower.contains("on x server")
@@ -136,7 +136,7 @@ unsafe extern "C" fn custom_gdk_log_handler(
 
         if is_display_disconnect_message(&domain_str, &msg_str) {
             eprintln!(
-                "\x1b[33m[Antigravity Manager]\x1b[0m Caught display disconnect log: {}",
+                "\x1b[33m[Agy ACP]\x1b[0m Caught display disconnect log: {}",
                 msg_str
             );
             set_display_disconnected(true);
@@ -169,7 +169,7 @@ unsafe extern "C" fn custom_x_io_error_handler(
     display: *mut std::ffi::c_void,
 ) -> std::os::raw::c_int {
     eprintln!(
-        "\x1b[33m[Antigravity Manager]\x1b[0m Caught fatal X11 IO error (remote desktop / X server disconnected). \
+        "\x1b[33m[Agy ACP]\x1b[0m Caught fatal X11 IO error (remote desktop / X server disconnected). \
          Main GUI thread transitioning to headless fallback mode; port 8045 proxy service remains ACTIVE."
     );
     set_display_disconnected(true);
@@ -260,13 +260,13 @@ pub unsafe extern "C" fn _exit(status: std::os::raw::c_int) -> ! {
 
     if is_main_thread {
         eprintln!(
-            "\x1b[32m[Antigravity Manager]\x1b[0m Linux GUI main thread caught fatal exit (status {}). \
+            "\x1b[32m[Agy ACP]\x1b[0m Linux GUI main thread caught fatal exit (status {}). \
              Main GUI thread terminating cleanly; Tokio runtime and port 8045 proxy service remain ACTIVE in headless fallback.",
             status
         );
     } else {
         eprintln!(
-            "\x1b[33m[Antigravity Manager]\x1b[0m Linux worker thread 0x{:x} caught unhandled _exit({}) (display/IPC/GTK drop). \
+            "\x1b[33m[Agy ACP]\x1b[0m Linux worker thread 0x{:x} caught unhandled _exit({}) (display/IPC/GTK drop). \
              Isolating and terminating failing thread only; core port 8045 proxy service remains ACTIVE.",
             current_tid, status
         );
@@ -313,23 +313,23 @@ mod tests {
         // X11 / xrdp disconnection patterns (Issue #3752)
         assert!(is_display_disconnect_message(
             "Gdk",
-            "The application 'antigravity-tools' lost its connection to the display :0"
+            "The application 'agy-acp' lost its connection to the display :0"
         ));
         assert!(is_display_disconnect_message(
             "Gdk",
-            "The application 'antigravity-tools' lost its connection to the display :10.0"
+            "The application 'agy-acp' lost its connection to the display :10.0"
         ));
         assert!(is_display_disconnect_message(
             "Gdk",
-            "antigravity-tools: Fatal IO error 11 (Resource temporarily unavailable) on X server :10."
+            "agy-acp: Fatal IO error 11 (Resource temporarily unavailable) on X server :10."
         ));
         assert!(is_display_disconnect_message(
             "Gdk",
-            "antigravity-tools: Fatal IO error 32 (Broken pipe) on X server :10."
+            "agy-acp: Fatal IO error 32 (Broken pipe) on X server :10."
         ));
         assert!(is_display_disconnect_message(
             "Gdk",
-            "antigravity-tools: Fatal IO error 104 (Connection reset by peer) on X server :10."
+            "agy-acp: Fatal IO error 104 (Connection reset by peer) on X server :10."
         ));
         assert!(is_display_disconnect_message(
             "",

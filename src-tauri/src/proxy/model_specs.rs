@@ -1,4 +1,3 @@
-use crate::proxy::token_manager::ProxyToken;
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -29,26 +28,9 @@ pub fn resolve_alias(model_id: &str) -> String {
         .unwrap_or_else(|| model_id.to_string())
 }
 
-/// 获取模型输出 Token 限额 (动态优先)
-pub fn get_max_output_tokens(model_id: &str, token: Option<&ProxyToken>) -> u64 {
+/// 获取模型输出 Token 限额
+pub fn get_max_output_tokens(model_id: &str) -> u64 {
     let std_id = resolve_alias(model_id);
-
-    // 1. 尝试从账号动态数据中读取
-    if let Some(t) = token {
-        if let Some(&limit) = t.model_limits.get(&std_id) {
-            // [FIX #3215] 保护输出上限：避免某些 agent 专属通道配置的 2048 小限额卡死模型长文本生成能力
-            return limit.max(8192);
-        }
-        // 如果原始 ID 没找到，尝试用归一化后的 ID 找
-        if let Some(&limit) = t.model_limits.get(model_id) {
-            return limit.max(8192);
-        }
-        // [NEW] 剥离档位后缀后再次尝试从 model_limits 读取
-        let base = crate::proxy::common::model_mapping::strip_tier_suffix(model_id);
-        if let Some(&limit) = t.model_limits.get(&base) {
-            return limit.max(8192);
-        }
-    }
 
     // 2. 官方模型目录（唯一权威）
     if let Some(info) = crate::models::OfficialModelCatalog::get(model_id) {
@@ -663,7 +645,6 @@ pub fn resolve_custom_budget(
     client_effort: Option<&str>,
     _client_budget: Option<u64>,
     tb_config: &crate::proxy::config::ThinkingBudgetConfig,
-    _token: Option<&ProxyToken>,
 ) -> Option<i64> {
     use crate::proxy::config::ThinkingBudgetMode;
 
@@ -831,7 +812,7 @@ mod tests {
         let mut tb = ThinkingBudgetConfig::default();
         tb.mode = ThinkingBudgetMode::Default;
         assert_eq!(
-            resolve_custom_budget("gemini-3.7-flash-tiered", None, None, &tb, None),
+            resolve_custom_budget("gemini-3.7-flash-tiered", None, None, &tb),
             None
         );
 
@@ -839,25 +820,25 @@ mod tests {
         tb.mode = ThinkingBudgetMode::Custom;
         tb.custom_value = 8192;
         assert_eq!(
-            resolve_custom_budget("gemini-3.7-flash-tiered", None, None, &tb, None),
+            resolve_custom_budget("gemini-3.7-flash-tiered", None, None, &tb),
             Some(8192)
         );
 
         // Custom 但单值为历史哨兵：按 effort 取用户档位配置；未配置(-1) → 自适应
         tb.custom_value = 24576;
         assert_eq!(
-            resolve_custom_budget("gemini-3.8-flash", Some("high"), None, &tb, None),
+            resolve_custom_budget("gemini-3.8-flash", Some("high"), None, &tb),
             None
         );
         tb.flash_high = 16384;
         assert_eq!(
-            resolve_custom_budget("gemini-3.8-flash", Some("high"), None, &tb, None),
+            resolve_custom_budget("gemini-3.8-flash", Some("high"), None, &tb),
             Some(16384)
         );
 
         // 客户端数字预算永远不直控
         assert_eq!(
-            resolve_custom_budget("gemini-3.8-flash", Some("low"), Some(9999), &tb, None),
+            resolve_custom_budget("gemini-3.8-flash", Some("low"), Some(9999), &tb),
             None
         );
     }

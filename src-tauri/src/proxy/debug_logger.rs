@@ -111,7 +111,7 @@ fn resolve_output_dir(cfg: &DebugLoggingConfig) -> Option<PathBuf> {
     if let Some(dir) = cfg.output_dir.as_ref().filter(|dir| !dir.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    if let Ok(data_dir) = crate::modules::account::get_data_dir() {
+    if let Ok(data_dir) = crate::modules::data_dir::get_data_dir() {
         return Some(data_dir.join("debug_logs"));
     }
     None
@@ -173,7 +173,7 @@ fn relative_manifest_key(root: &Path, path: &Path) -> Option<String> {
 }
 
 fn manifest_file_path(root: &Path) -> Option<PathBuf> {
-    let data_dir = crate::modules::account::get_data_dir().ok()?;
+    let data_dir = crate::modules::data_dir::get_data_dir().ok()?;
     let key = sha256_hex(root.to_string_lossy().as_bytes());
     Some(
         data_dir
@@ -1068,7 +1068,7 @@ mod tests {
     async fn debug_stream_capture_is_bounded_and_forwarding_is_unchanged() {
         let data = bytes::Bytes::from(vec![b'A'; 1024 * 1024]);
         let output_dir = std::env::temp_dir().join(format!(
-            "antigravity-debug-stream-{}",
+            "agy-acp-debug-stream-{}",
             uuid::Uuid::new_v4().simple()
         ));
         let cfg = DebugLoggingConfig {

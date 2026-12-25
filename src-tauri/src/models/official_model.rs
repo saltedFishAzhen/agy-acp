@@ -399,7 +399,7 @@ impl OfficialModelCatalog {
     }
 
     fn resolve_live_cache_path() -> Option<std::path::PathBuf> {
-        crate::modules::account::get_data_dir()
+        crate::modules::data_dir::get_data_dir()
             .ok()
             .map(|dir| dir.join(LIVE_CACHE_FILE_NAME))
     }
@@ -1501,7 +1501,7 @@ mod tests {
 
     #[test]
     fn test_try_health_check_detects_write_lock() {
-        let _env_guard = crate::modules::account::SHARED_TEST_ENV_LOCK
+        let _env_guard = crate::modules::data_dir::SHARED_TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
@@ -1534,7 +1534,7 @@ mod tests {
         use std::sync::mpsc;
         use std::time::Duration;
 
-        let _env_guard = crate::modules::account::SHARED_TEST_ENV_LOCK
+        let _env_guard = crate::modules::data_dir::SHARED_TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 

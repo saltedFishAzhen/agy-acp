@@ -1,5 +1,5 @@
-//! Offline regressions for the upstream beta.8 review. All identities are synthetic.
-use crate::models::account::{ModelAccessMode, ModelAccessRule};
+//! 模型权限的离线回归：禁用的模型必须在网关内被拒绝，不得到达 agy。
+use crate::models::model_access::{ModelAccessMode, ModelAccessRule};
 use crate::proxy::{
     pipeline::{budget, terminal},
     server::admin_parity_tests::build_test_app_state,
@@ -11,110 +11,21 @@ use axum::{
     Router,
 };
 use serde_json::json;
-use std::{collections::HashSet, time::Duration};
+use std::time::Duration;
 use tower::ServiceExt;
-
-fn seed_account(dir: &std::path::Path, id: &str, models: &[&str]) {
-    let now = chrono::Utc::now().timestamp();
-    let accounts = dir.join("accounts");
-    std::fs::create_dir_all(&accounts).unwrap();
-    let models: Vec<_> = models
-        .iter()
-        .map(|name| {
-            json!({
-                "name": name, "percentage": 80,
-                "reset_time": chrono::DateTime::from_timestamp(now + 3600, 0).unwrap().to_rfc3339()
-            })
-        })
-        .collect();
-    std::fs::write(accounts.join(format!("{id}.json")), json!({
-        "id": id, "email": format!("{id}@example.invalid"), "proxy_disabled": false,
-        "token": {"access_token": "synthetic-access", "refresh_token": "synthetic-refresh",
-            "expires_in": 86400, "expiry_timestamp": now + 86400, "project_id": "synthetic-project"},
-        "quota": {"last_updated": now, "subscription_tier": "ULTRA", "models": models}
-    }).to_string()).unwrap();
-}
-
-#[tokio::test]
-async fn review_regressions_scoped_opus_aliases_use_only_authorized_quota() {
-    let guard = crate::modules::config::TestDataDirGuard::new("review_scoped_opus");
-    seed_account(&guard.dir, "allowed", &["claude-opus-4-6-thinking"]);
-    seed_account(
-        &guard.dir,
-        "other",
-        &["claude-opus-5-5-high", "claude-opus-4-7"],
-    );
-    let tm = crate::proxy::TokenManager::new(guard.dir.clone());
-    tokio::time::timeout(Duration::from_secs(5), tm.load_accounts())
-        .await
-        .unwrap()
-        .unwrap();
-    let allowed = HashSet::from(["allowed".to_string()]);
-    for target in ["auto:claude-opus", "auto:claude-opus-4-7"] {
-        let mapping = tokio::sync::RwLock::new(std::collections::HashMap::from([(
-            "review-alias".to_string(),
-            target.to_string(),
-        )]));
-        let result = tokio::time::timeout(
-            Duration::from_secs(5),
-            crate::proxy::common::model_gate::gate_inbound_model_scoped(
-                Some("review-alias"),
-                &mapping,
-                &tm,
-                Some(&allowed),
-            ),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            result,
-            crate::proxy::common::model_gate::ModelGate::Allow("claude-opus-4-6-thinking".into())
-        );
-        let empty = HashSet::new();
-        let result = tokio::time::timeout(
-            Duration::from_secs(5),
-            crate::proxy::common::model_gate::gate_inbound_model_scoped(
-                Some("review-alias"),
-                &mapping,
-                &tm,
-                Some(&empty),
-            ),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            result,
-            crate::proxy::common::model_gate::ModelGate::NoAvailableAccounts
-        );
-    }
-}
 
 #[tokio::test]
 async fn review_regressions_real_protocol_entries_deny_final_model() {
     let guard = crate::modules::config::TestDataDirGuard::new("review_final_acl");
     crate::proxy::update_thinking_budget_config(Default::default());
-    seed_account(
-        &guard.dir,
-        "allowed",
-        &[
-            "claude-opus-5-5-high",
-            "claude-opus-5-5-medium",
-            "gemini-3.1-flash-image",
-        ],
-    );
     let state = build_test_app_state(guard.dir.clone());
     state.security.write().await.auth_mode = crate::proxy::ProxyAuthMode::Strict;
-    state
-        .token_manager
-        .register_image_scheduler(&state.image_scheduler);
-    state.token_manager.load_accounts().await.unwrap();
     crate::modules::user_token_db::init_db().unwrap();
     let user = crate::modules::user_token_db::create_token(
         "review".into(),
         "never".into(),
         None,
         0,
-        None,
         None,
         None,
         None,
@@ -204,14 +115,11 @@ async fn review_regressions_real_protocol_entries_deny_final_model() {
             "{uri}: {}",
             String::from_utf8_lossy(&bytes)
         );
-        assert!(!state.token_manager.is_rate_limited("allowed", None).await);
     }
 }
 
 #[tokio::test]
 async fn review_regressions_upstream_guard_survives_forks_and_blocks_counting() {
-    let guard = crate::modules::config::TestDataDirGuard::new("review_transport_acl");
-    let state = build_test_app_state(guard.dir.clone());
     let ctx = budget::RequestContext::new(budget::deadline_now());
     ctx.set_model_access(
         Some(ModelAccessRule {
@@ -220,7 +128,7 @@ async fn review_regressions_upstream_guard_survives_forks_and_blocks_counting() 
         }),
         "bare-alias",
     );
-    // This is the actual transport entry; denied calls must return before resolving a client.
+    // This is the actual transport entry; denied calls must return before reaching agy.
     for (method, body) in [
         (
             "generateContent",
@@ -235,18 +143,14 @@ async fn review_regressions_upstream_guard_survives_forks_and_blocks_counting() 
             json!({"request":{"model":"models/claude-opus-5-5-high"}}),
         ),
     ] {
-        let upstream = state.upstream.clone();
         let child = ctx.fork();
         let error = tokio::time::timeout(
             Duration::from_secs(2),
             tokio::spawn(async move {
-                budget::scope(
-                    child,
-                    upstream.call_v1_internal(method, "synthetic", body, None, None),
-                )
-                .await
-                .err()
-                .unwrap()
+                budget::scope(child, crate::proxy::upstream::client::call(method, &body))
+                    .await
+                    .err()
+                    .unwrap()
             }),
         )
         .await
@@ -254,8 +158,6 @@ async fn review_regressions_upstream_guard_survives_forks_and_blocks_counting() 
         .unwrap();
         let terminal = terminal::classify(&error).unwrap();
         assert_eq!(terminal, terminal::UpstreamTerminal::ModelAccess);
-        let policy = terminal.disposition();
-        assert_eq!(policy.status, StatusCode::FORBIDDEN);
-        assert!(!policy.penalize_account && !policy.abandon_sticky_account && policy.stop_rotation);
+        assert_eq!(terminal.status(), StatusCode::FORBIDDEN);
     }
 }

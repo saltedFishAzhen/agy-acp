@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Ban, Check, Cpu, Globe, Plus, Search, ShieldCheck, X } from 'lucide-react';
-import { ModelAccessMode, ModelAccessRule } from '../../types/account';
+import { ModelAccessMode, ModelAccessRule } from '../../types/modelAccess';
 import { getAllModelIds } from '../../config/modelConfig';
 
 interface ModelScopeSelectorProps {

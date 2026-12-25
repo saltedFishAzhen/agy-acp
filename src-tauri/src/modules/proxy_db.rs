@@ -123,12 +123,12 @@ fn unpack_thought(bytes: &[u8]) -> String {
 }
 
 pub fn get_proxy_db_path() -> Result<PathBuf, String> {
-    let data_dir = crate::modules::account::get_data_dir()?;
+    let data_dir = crate::modules::data_dir::get_data_dir()?;
     Ok(data_dir.join("proxy_logs.db"))
 }
 
 pub fn get_thinking_db_path() -> Result<PathBuf, String> {
-    let data_dir = crate::modules::account::get_data_dir()?;
+    let data_dir = crate::modules::data_dir::get_data_dir()?;
     Ok(data_dir.join("thinking_store.db"))
 }
 
@@ -3589,32 +3589,6 @@ pub fn cleanup_old_logs(days: i64) -> Result<usize, String> {
     Ok(deleted)
 }
 
-/// Limit maximum log count (keep newest N records)
-#[allow(dead_code)]
-pub fn limit_max_logs(max_count: usize) -> Result<usize, String> {
-    let conn = connect_db()?;
-
-    let deleted = conn
-        .execute(
-            "DELETE FROM request_logs WHERE id NOT IN (
-            SELECT id FROM request_logs ORDER BY timestamp DESC LIMIT ?1
-        )",
-            [max_count],
-        )
-        .map_err(|e| e.to_string())?;
-
-    // Only execute VACUUM when substantial rows were deleted
-    if deleted >= 500 {
-        let _guard = LOG_WRITE_LOCK.lock().ok();
-        reset_proxy_log_write_db();
-        if let Err(e) = conn.execute("VACUUM", []) {
-            tracing::warn!("VACUUM failed after limit_max_logs: {}", e);
-        }
-    }
-
-    Ok(deleted)
-}
-
 pub fn clear_logs() -> Result<(), String> {
     let _guard = LOG_WRITE_LOCK.lock().map_err(|e| e.to_string())?;
     reset_proxy_log_write_db();
@@ -3862,7 +3836,7 @@ mod ping_tests {
         let _config_lock = crate::proxy::config::TEST_CONFIG_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let _env_lock = crate::modules::account::SHARED_TEST_ENV_LOCK
+        let _env_lock = crate::modules::data_dir::SHARED_TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let prev = std::env::var("ABV_DATA_DIR").ok();
@@ -3918,7 +3892,7 @@ mod ping_tests {
         let _config_lock = crate::proxy::config::TEST_CONFIG_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let _env_lock = crate::modules::account::SHARED_TEST_ENV_LOCK
+        let _env_lock = crate::modules::data_dir::SHARED_TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let prev = std::env::var("ABV_DATA_DIR").ok();

@@ -1,7 +1,7 @@
 {
   "version": "5.0.8",
-  "name": "antigravity-manager",
-  "description": "Antigravity Tools",
+  "name": "agy-acp",
+  "description": "Agy ACP",
   "type": "module",
   "private": true,
   "scripts": {

@@ -2,7 +2,6 @@ import { createBrowserRouter, RouterProvider, Navigate } from 'react-router-dom'
 
 import Layout from './components/layout/Layout';
 import Dashboard from './pages/Dashboard';
-import Accounts from './pages/Accounts';
 import Settings from './pages/Settings';
 import ApiProxy from './pages/ApiProxy';
 import Monitor from './pages/Monitor';
@@ -18,23 +17,15 @@ import DebugConsole from './components/debug/DebugConsole';
 import { useEffect, useState } from 'react';
 import { MotionConfig } from 'framer-motion';
 import { useConfigStore, normalizeLanguageCode } from './stores/useConfigStore';
-import { useAccountStore } from './stores/useAccountStore';
+import { useAcpStore } from './stores/useAcpStore';
 import { useViewStore } from './stores/useViewStore';
 import { useTranslation } from 'react-i18next';
 import { listen } from '@tauri-apps/api/event';
 import { isTauri } from './utils/env';
 import { request as invoke } from './utils/request';
 import { AdminAuthGuard } from './components/common/AdminAuthGuard';
-import { showToast } from './components/common/ToastContainer';
-import {
-  dismissHubUpdateNoticePermanently,
-  isHubUpdateNoticeDismissed,
-} from './utils/hubUpdateNotice';
 import MiniView from './components/layout/MiniView';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-
-// 官方 Hub 更新提示每进程只飘一次（避免 React StrictMode 双挂载重复弹）
-let hubUpdateNoticeShown = false;
 
 const router = createBrowserRouter([
   {
@@ -49,10 +40,6 @@ const router = createBrowserRouter([
       {
         path: 'index.html',
         element: <Navigate to="/" replace />,
-      },
-      {
-        path: 'accounts',
-        element: <Accounts />,
       },
       {
         path: 'api-proxy',
@@ -92,8 +79,7 @@ const router = createBrowserRouter([
 
 function App() {
   const { config, loadConfig } = useConfigStore();
-  const { fetchCurrentAccount, fetchAccounts } = useAccountStore();
-  const { t, i18n } = useTranslation();
+  const { i18n } = useTranslation();
 
   useEffect(() => {
     loadConfig();
@@ -144,21 +130,10 @@ function App() {
     if (!isTauri()) return;
     const unlistenPromises: Promise<() => void>[] = [];
 
-    // 监听托盘切换账号事件
-    unlistenPromises.push(
-      listen('tray://account-switched', () => {
-        console.log('[App] Tray account switched, refreshing...');
-        fetchCurrentAccount();
-        fetchAccounts();
-      })
-    );
-
     // 监听托盘刷新事件
     unlistenPromises.push(
       listen('tray://refresh-current', () => {
-        console.log('[App] Tray refresh triggered, refreshing...');
-        fetchCurrentAccount();
-        fetchAccounts();
+        void useAcpStore.getState().fetchStatus();
       })
     );
 
@@ -168,18 +143,6 @@ function App() {
         if (useViewStore.getState().isMiniView) {
           useViewStore.getState().setMiniView(false);
         }
-      })
-    );
-
-    // 监听后端全量/流式刷新事件 (Command / Scheduler)
-    let syncTimer: ReturnType<typeof setTimeout> | null = null;
-    unlistenPromises.push(
-      listen('accounts://refreshed', () => {
-        if (syncTimer) clearTimeout(syncTimer);
-        syncTimer = setTimeout(() => {
-          fetchCurrentAccount();
-          fetchAccounts(true);
-        }, 100);
       })
     );
 
@@ -277,7 +240,7 @@ function App() {
         unlisteners.forEach(unlisten => unlisten());
       });
     };
-  }, [fetchCurrentAccount, fetchAccounts, i18n]);
+  }, [i18n]);
 
   // Update notification state
   const [showUpdateNotification, setShowUpdateNotification] = useState(false);
@@ -308,43 +271,6 @@ function App() {
     // Delay check to avoid blocking initial render
     const timer = setTimeout(checkUpdates, 2000);
     return () => clearTimeout(timer);
-  }, []);
-
-  // 官方 Hub 版本提示：只提示，不改变出站指纹（CL 无法自动获取，必须与版本成对校准）
-  // 文案走 i18n（hub_update.available），各语言仅翻译尾部说明，版本前缀保持统一
-  useEffect(() => {
-    if (typeof window !== 'undefined' && window.location.search.includes('mini')) return;
-    if (hubUpdateNoticeShown || isHubUpdateNoticeDismissed()) return;
-    let cancelled = false;
-    const timer = setTimeout(async () => {
-      try {
-        const res = await invoke<{ current: string; latest: string | null; update_available: boolean }>('check_hub_update');
-        if (cancelled || hubUpdateNoticeShown) return;
-        if (res?.update_available && res.latest && !isHubUpdateNoticeDismissed(res.latest)) {
-          hubUpdateNoticeShown = true;
-          showToast(
-            t('hub_update.available', {
-              version: res.latest,
-              defaultValue: 'antigravity hub latest: {{version}}',
-            }),
-            'info',
-            8000,
-            {
-              action: {
-                label: t('hub_update.dont_show_again', "Don't show again"),
-                onClick: () => dismissHubUpdateNoticePermanently(),
-              },
-            }
-          );
-        }
-      } catch {
-        // 静默：更新提示失败不影响任何功能
-      }
-    }, 3000);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
   }, []);
 
   const isMini =

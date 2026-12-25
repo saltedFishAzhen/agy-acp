@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Trash2, RefreshCw, Copy, Activity, User, Settings, Shield, Clock, Users, BarChart2, AlertTriangle } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -6,10 +6,8 @@ import { request as invoke } from '../utils/request';
 import { showToast } from '../components/common/ToastContainer';
 import { copyToClipboard } from '../utils/clipboard';
 import { UserTokenStatsModal } from '../components/user_tokens/UserTokenStatsModal';
-import { AccountScopeSelector } from '../components/user_tokens/AccountScopeSelector';
 import { ModelScopeSelector } from '../components/user_tokens/ModelScopeSelector';
-import { useAccountStore } from '../stores/useAccountStore';
-import { ModelAccessRule } from '../types/account';
+import { ModelAccessRule } from '../types/modelAccess';
 
 interface UserToken {
     id: string;
@@ -22,7 +20,6 @@ interface UserToken {
     max_ips: number;
     curfew_start?: string;
     curfew_end?: string;
-    allowed_account_ids?: string[] | null;
     model_access?: ModelAccessRule | null;
     created_at: number;
     updated_at: number;
@@ -42,8 +39,6 @@ interface UserTokenStats {
 
 const UserToken: React.FC = () => {
     const { t } = useTranslation();
-    const { accounts, fetchAccounts } = useAccountStore();
-    const accountMap = useMemo(() => new Map(accounts.map(acc => [acc.id, acc])), [accounts]);
     const [tokens, setTokens] = useState<UserToken[]>([]);
     const [stats, setStats] = useState<UserTokenStats | null>(null);
     const [loading, setLoading] = useState(false);
@@ -62,7 +57,6 @@ const UserToken: React.FC = () => {
     const [editMaxIps, setEditMaxIps] = useState(0);
     const [editCurfewStart, setEditCurfewStart] = useState('');
     const [editCurfewEnd, setEditCurfewEnd] = useState('');
-    const [editAllowedAccountIds, setEditAllowedAccountIds] = useState<string[]>([]);
     const [editModelAccess, setEditModelAccess] = useState<ModelAccessRule | null>(null);
     const [updating, setUpdating] = useState(false);
 
@@ -74,7 +68,6 @@ const UserToken: React.FC = () => {
     const [newCurfewStart, setNewCurfewStart] = useState('');
     const [newCurfewEnd, setNewCurfewEnd] = useState('');
     const [newCustomExpires, setNewCustomExpires] = useState(''); // datetime-local value
-    const [newAllowedAccountIds, setNewAllowedAccountIds] = useState<string[]>([]);
     const [newModelAccess, setNewModelAccess] = useState<ModelAccessRule | null>(null);
 
     const loadData = async () => {
@@ -83,7 +76,6 @@ const UserToken: React.FC = () => {
             const [tokensData, statsData] = await Promise.all([
                 invoke<UserToken[]>('list_user_tokens'),
                 invoke<UserTokenStats>('get_user_token_summary'),
-                fetchAccounts(true)
             ]);
             setTokens(tokensData);
             setStats(statsData);
@@ -127,7 +119,6 @@ const UserToken: React.FC = () => {
                     curfew_start: newCurfewStart || null,
                     curfew_end: newCurfewEnd || null,
                     custom_expires_at: customExpiresAt || null,
-                    allowed_account_ids: newAllowedAccountIds.length > 0 ? newAllowedAccountIds : null,
                     model_access: newModelAccess
                 }
             });
@@ -140,7 +131,6 @@ const UserToken: React.FC = () => {
             setNewCurfewStart('');
             setNewCurfewEnd('');
             setNewCustomExpires('');
-            setNewAllowedAccountIds([]);
             setNewModelAccess(null);
             loadData();
         } catch (e) {
@@ -168,7 +158,6 @@ const UserToken: React.FC = () => {
         setEditMaxIps(token.max_ips ?? 0);  // 使用 ?? 确保 null/undefined 变为 0
         setEditCurfewStart(token.curfew_start ?? '');
         setEditCurfewEnd(token.curfew_end ?? '');
-        setEditAllowedAccountIds(token.allowed_account_ids ? [...token.allowed_account_ids] : []);
         setEditModelAccess(
             token.model_access
                 ? {
@@ -198,7 +187,6 @@ const UserToken: React.FC = () => {
                     // 使用双层包装: undefined = 不更新, null = 清空, string = 设置值
                     curfew_start: editCurfewStart === '' ? null : editCurfewStart,
                     curfew_end: editCurfewEnd === '' ? null : editCurfewEnd,
-                    allowed_account_ids: editAllowedAccountIds.length > 0 ? editAllowedAccountIds : null,
                     model_access: editModelAccess
                 }
             });
@@ -357,7 +345,7 @@ const UserToken: React.FC = () => {
                             <th className="bg-transparent text-gray-500 font-medium py-4">{t('user_token.expires', { defaultValue: 'Expires' })}</th>
                             <th className="bg-transparent text-gray-500 font-medium py-4">{t('user_token.usage', { defaultValue: 'Usage' })}</th>
                             <th className="bg-transparent text-gray-500 font-medium py-4">{t('user_token.ip_limit', { defaultValue: 'IP Limit' })}</th>
-                            <th className="bg-transparent text-gray-500 font-medium py-4">{t('user_token.account_scope', { defaultValue: 'Account Scope' })}</th>
+                            <th className="bg-transparent text-gray-500 font-medium py-4">{t('user_token.model_scope', { defaultValue: 'Model Scope' })}</th>
                             <th className="bg-transparent text-gray-500 font-medium py-4">{t('user_token.created', { defaultValue: 'Created' })}</th>
                             <th className="bg-transparent text-gray-500 font-medium py-4 text-right">{t('common.actions', { defaultValue: 'Actions' })}</th>
                         </tr>
@@ -453,51 +441,6 @@ const UserToken: React.FC = () => {
                                     </td>
                                     <td>
                                         <div className="flex flex-col items-start gap-1">
-                                            {(() => {
-                                                const boundIds = token.allowed_account_ids;
-                                                if (!boundIds || boundIds.length === 0) {
-                                                    return (
-                                                        <span className="px-2 py-0.5 bg-gray-100 dark:bg-base-200 text-gray-500 text-[10px] rounded-full whitespace-nowrap">
-                                                            {t('user_token.all_accounts', { defaultValue: 'All Accounts' })}
-                                                        </span>
-                                                    );
-                                                }
-                                                let hasWarning = false;
-                                                const details = boundIds.map(id => {
-                                                    const acc = accountMap.get(id);
-                                                    if (!acc) {
-                                                        hasWarning = true;
-                                                        return `${id} (${t('user_token.account_missing', { defaultValue: 'Missing / Deleted' })})`;
-                                                    }
-                                                    if (acc.disabled) {
-                                                        hasWarning = true;
-                                                        return `${acc.email} (${t('user_token.account_disabled', { defaultValue: 'Disabled' })})`;
-                                                    }
-                                                    if (acc.proxy_disabled) {
-                                                        hasWarning = true;
-                                                        return `${acc.email} (${t('user_token.account_proxy_disabled', { defaultValue: 'Proxy Disabled' })})`;
-                                                    }
-                                                    return acc.email;
-                                                });
-                                                return (
-                                                    <span
-                                                        title={details.join('\n')}
-                                                        className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium rounded-full border whitespace-nowrap ${
-                                                            hasWarning
-                                                                ? 'bg-amber-50 dark:bg-amber-900/20 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800/40'
-                                                                : 'bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 border-blue-100 dark:border-blue-900/30'
-                                                        }`}
-                                                    >
-                                                        {hasWarning && <AlertTriangle size={10} />}
-                                                        {boundIds.length === 1
-                                                            ? t('user_token.bound_account_single', { defaultValue: '1 Account' })
-                                                            : t('user_token.bound_accounts_count', {
-                                                                  count: boundIds.length,
-                                                                  defaultValue: '{{count}} Accounts',
-                                                              })}
-                                                    </span>
-                                                );
-                                            })()}
                                             {(() => {
                                                 const rule = token.model_access;
                                                 if (!rule || rule.mode === 'all') {
@@ -726,12 +669,6 @@ const UserToken: React.FC = () => {
                             </label>
                         </div>
 
-                        <AccountScopeSelector
-                            accounts={accounts}
-                            selectedIds={newAllowedAccountIds}
-                            onChange={setNewAllowedAccountIds}
-                        />
-
                         <ModelScopeSelector
                             value={newModelAccess}
                             onChange={setNewModelAccess}
@@ -826,12 +763,6 @@ const UserToken: React.FC = () => {
                                 <span className="label-text-alt text-gray-500">{t('user_token.hint_curfew', { defaultValue: 'Leave empty to disable. Based on Beijing time (UTC+8).' })}</span>
                             </label>
                         </div>
-
-                        <AccountScopeSelector
-                            accounts={accounts}
-                            selectedIds={editAllowedAccountIds}
-                            onChange={setEditAllowedAccountIds}
-                        />
 
                         <ModelScopeSelector
                             value={editModelAccess}

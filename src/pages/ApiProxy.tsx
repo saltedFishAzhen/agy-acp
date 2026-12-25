@@ -33,15 +33,13 @@ import {
     Timer,
     Zap,
     Square,
-    ChevronDown,
     ChevronRight,
     Layers,
     Eye,
     EyeOff,
-    AlertTriangle,
     ShieldAlert
 } from 'lucide-react';
-import { AppConfig, ProxyConfig, StickySessionConfig, ExperimentalConfig, AcpConfig, RECOMMENDED_PROMPT_REWRITE_PRESETS } from '../types/config';
+import { AppConfig, ProxyConfig, ExperimentalConfig, AcpConfig, RECOMMENDED_PROMPT_REWRITE_PRESETS } from '../types/config';
 import { useConfigStore } from '../stores/useConfigStore';
 import {
     applyModelMappingEntry,
@@ -58,9 +56,7 @@ import { cn } from '../utils/cn';
 import { useProxyModels, getModelIcon } from '../hooks/useProxyModels';
 import GroupedSelect, { SelectOption } from '../components/common/GroupedSelect';
 import { CliSyncCard } from '../components/proxy/CliSyncCard';
-import { listAccounts } from '../services/accountService';
 import { motion } from 'framer-motion';
-import CircuitBreaker from '../components/settings/CircuitBreaker';
 import GlobalSystemPrompt from '../components/settings/GlobalSystemPrompt';
 import PromptRewriteSettings from '../components/settings/PromptRewriteSettings';
 import ImageThinkingMode from '../components/settings/ImageThinkingMode';
@@ -68,16 +64,13 @@ import ThinkingBudget from '../components/settings/ThinkingBudget';
 import MultimodalSettings from '../components/settings/MultimodalSettings';
 import TimeoutSettings from '../components/settings/TimeoutSettings';
 import AgentSettings from '../components/settings/AgentSettings';
-import ModelAccountBindingManager from '../components/settings/proxy/ModelAccountBindingManager';
 import AcpUpstreamSettings from '../components/proxy/AcpUpstreamSettings';
-import { CircuitBreakerConfig } from '../types/config';
 import { RequestDetailModal, ProxyRequestLog } from '../components/proxy/RequestDetailModal';
 
 interface ProxyStatus {
     running: boolean;
     port: number;
     base_url: string;
-    active_accounts: number;
 }
 
 interface CustomPreset {
@@ -86,10 +79,6 @@ interface CustomPreset {
     description: string;
     mappings: Record<string, string>;
 }
-
-export const DEFAULT_RECOMMENDED_HUB_UA = 'antigravity/hub/2.34.0 (aidev_client; os_type=windows; arch=amd64; cl=1026637980)';
-export const RECOMMENDED_HUB_VERSION = '2.34.0';
-
 
 interface CollapsibleCardProps {
     title: string;
@@ -194,7 +183,6 @@ export default function ApiProxy() {
         running: false,
         port: 0,
         base_url: '',
-        active_accounts: 0,
     });
 
     const [appConfig, setAppConfig] = useState<AppConfig | null>(null);
@@ -237,32 +225,6 @@ export default function ApiProxy() {
     // Modal states
     const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
     const [isRegenerateKeyConfirmOpen, setIsRegenerateKeyConfirmOpen] = useState(false);
-    const [isClearBindingsConfirmOpen, setIsClearBindingsConfirmOpen] = useState(false);
-    const [isClearRateLimitsConfirmOpen, setIsClearRateLimitsConfirmOpen] = useState(false);
-    // Dynamic Hub Fingerprint from launch detection
-    const [latestHubVersion, setLatestHubVersion] = useState<string>('2.34.0');
-    const [latestHubUa, setLatestHubUa] = useState<string>(DEFAULT_RECOMMENDED_HUB_UA);
-
-    // User-Agent & Argon Sandbox Tester states
-    const [uaSandboxModel, setUaSandboxModel] = useState('gemini-4-argon');
-    const [uaSandboxTesting, setUaSandboxTesting] = useState(false);
-    const [uaSandboxResult, setUaSandboxResult] = useState<{
-        testedUa: string;
-        model: string;
-        status?: number;
-        durationMs?: number;
-        success: boolean;
-        error?: string;
-        message?: string;
-        logId?: string;
-        gatewayDiagnosis?: string;
-        gatewaySuggestion?: string;
-        gatewayCode?: string;
-    } | null>(null);
-
-    // [FIX #820] Fixed account mode states
-    const [preferredAccountId, setPreferredAccountId] = useState<string | null>(null);
-    const [availableAccounts, setAvailableAccounts] = useState<Array<{ id: string; email: string }>>([]);
 
     // Cloudflared (CF隧道) states
     const [cfStatus, setCfStatus] = useState<{ installed: boolean; version?: string; running: boolean; url?: string; error?: string }>({
@@ -289,34 +251,19 @@ export default function ApiProxy() {
         success?: boolean;
         status?: number;
         durationMs?: number;
-        accountEmail?: string;
-        accountId?: string;
         logId?: string;
         isRetired?: boolean;
         error?: string;
         isHistorical?: boolean;
     }
     const [modelTestResults, setModelTestResults] = useState<Record<string, ModelTestStatus>>({});
-    const [testTargetAccountId, setTestTargetAccountId] = useState<string>('');
     const [testingAll, setTestingAll] = useState(false);
     const stopTestingRef = useRef(false);
 
-    // 模型多级分组与账号选择器状态
+    // 模型多级分组状态
     const [selectedSeriesTab, setSelectedSeriesTab] = useState<string>('all');
     const [expandedFamilies, setExpandedFamilies] = useState<Record<string, boolean>>({});
-    const [accountDropdownOpen, setAccountDropdownOpen] = useState(false);
-    const accountDropdownRef = useRef<HTMLDivElement>(null);
-
-    // 点击外部自动收起账号下拉窗
-    useEffect(() => {
-        const handleClickOutside = (event: MouseEvent) => {
-            if (accountDropdownRef.current && !accountDropdownRef.current.contains(event.target as Node)) {
-                setAccountDropdownOpen(false);
-            }
-        };
-        document.addEventListener('mousedown', handleClickOutside);
-        return () => document.removeEventListener('mousedown', handleClickOutside);
-    }, []);
+    const [blockedModelDraft, setBlockedModelDraft] = useState<string>('');
 
     // Request detail modal for probe logs
     const [selectedDetailLog, setSelectedDetailLog] = useState<ProxyRequestLog | null>(null);
@@ -326,12 +273,9 @@ export default function ApiProxy() {
     useEffect(() => {
         loadConfig();
         loadStatus();
-        loadAccounts();
-        loadPreferredAccount();
         loadCfStatus();
         loadCustomPresets();
         loadRecentModelStatuses();
-        loadHubFingerprintInfo();
         const interval = setInterval(() => {
             if (document.visibilityState === 'visible') {
                 loadStatus();
@@ -356,21 +300,6 @@ export default function ApiProxy() {
         };
     }, []);
 
-    // 动态获取应用启动时探测到的官方 Hub 版本信息
-    const loadHubFingerprintInfo = async () => {
-        try {
-            const updateStatus = await invoke<{ current: string; latest?: string; update_available: boolean }>('check_hub_update');
-            const fp = await invoke<{ version: string; user_agent: string }>('get_hub_fingerprint');
-            const targetVersion = (updateStatus && updateStatus.latest) || (fp && fp.version) || '2.34.0';
-            setLatestHubVersion(targetVersion);
-            if (fp && fp.user_agent) {
-                setLatestHubUa(fp.user_agent);
-            }
-        } catch (e) {
-            console.debug('Failed to load dynamic hub fingerprint:', e);
-        }
-    };
-
     // 预填最近请求日志的模型连通性状态
     const loadRecentModelStatuses = async () => {
         try {
@@ -386,7 +315,6 @@ export default function ApiProxy() {
                                 success: isStrictProxySuccessStatus(log.status),
                                 status: log.status,
                                 durationMs: log.duration,
-                                accountEmail: log.account_email,
                                 logId: log.id,
                                 isHistorical: true
                             };
@@ -412,12 +340,9 @@ export default function ApiProxy() {
                 log_id?: string;
                 duration_ms?: number;
                 status?: number;
-                account_email?: string;
-                account_id?: string;
                 is_retired?: boolean;
             }>('test_model_connectivity', {
                 model: modelId,
-                targetAccountId: testTargetAccountId || null
             });
 
             setModelTestResults(prev => ({
@@ -427,8 +352,6 @@ export default function ApiProxy() {
                     success: res.success,
                     status: res.status,
                     durationMs: res.duration_ms,
-                    accountEmail: res.account_email,
-                    accountId: res.account_id,
                     logId: res.log_id,
                     isRetired: res.is_retired,
                     error: res.success ? undefined : res.message,
@@ -477,16 +400,6 @@ export default function ApiProxy() {
     };
 
 
-
-    // [FIX #820] Load available accounts for fixed account mode
-    const loadAccounts = async () => {
-        try {
-            const accounts = await listAccounts();
-            setAvailableAccounts(accounts.filter(a => !a.banned).map(a => ({ id: a.id, email: a.email })));
-        } catch (error) {
-            console.error('Failed to load accounts:', error);
-        }
-    };
 
     // Cloudflared: 检查状态
     const loadCfStatus = async () => {
@@ -598,45 +511,6 @@ export default function ApiProxy() {
         }
     };
 
-    // [FIX #820] Load current preferred account
-    const loadPreferredAccount = async () => {
-        try {
-            const prefId = await invoke<string | null>('get_preferred_account');
-            setPreferredAccountId(prefId);
-        } catch (error) {
-            // Service not running, ignore
-        }
-    };
-
-    // [FIX #820] Set preferred account
-    const handleSetPreferredAccount = async (accountId: string | null) => {
-        try {
-            const wasEnabled = preferredAccountId !== null;
-            await useConfigStore.getState().mutateConfig(() => invoke('set_preferred_account', { accountId }));
-            setPreferredAccountId(accountId);
-
-            // Determine appropriate message
-            let message: string;
-            if (accountId === null) {
-                message = t('proxy.config.scheduling.round_robin_set', { defaultValue: 'Round-robin mode enabled' });
-            } else if (wasEnabled) {
-                // Changed account while already in fixed mode
-                const account = availableAccounts.find(a => a.id === accountId);
-                message = t('proxy.config.scheduling.account_changed', {
-                    defaultValue: `Switched to ${account?.email || accountId}`,
-                    email: account?.email || accountId
-                });
-            } else {
-                // Just enabled fixed mode
-                message = t('proxy.config.scheduling.fixed_account_set', { defaultValue: 'Fixed account mode enabled' });
-            }
-
-            showToast(message, 'success');
-        } catch (error) {
-            showToast(String(error), 'error');
-        }
-    };
-
     const loadConfig = async () => {
         setConfigLoading(true);
         setConfigError(null);
@@ -705,100 +579,6 @@ export default function ApiProxy() {
         } catch (error) {
             console.error('保存配置失败:', error);
             showToast(`${t('common.error')}: ${error}`, 'error');
-        }
-    };
-
-    const handleRunUaSandboxTest = async (overrideUa?: string, modelToTest?: string) => {
-        const targetModel = modelToTest || uaSandboxModel;
-        const effectiveUa = overrideUa !== undefined ? overrideUa : (appConfig?.proxy.user_agent_override || latestHubUa);
-        setUaSandboxTesting(true);
-        setUaSandboxResult(null);
-
-        // 1. 如果传入了特定 UA，先热更新到配置并同步至服务端
-        if (appConfig && overrideUa !== undefined) {
-            const nextConfig = {
-                ...appConfig,
-                proxy: { ...appConfig.proxy, user_agent_override: overrideUa, saved_user_agent: overrideUa }
-            };
-            try {
-                await saveConfig(nextConfig);
-            } catch (e) {
-                console.error('Failed to sync UA config before test:', e);
-            }
-        }
-
-        try {
-            const res = await invoke<{
-                success: boolean;
-                message: string;
-                log_id?: string;
-                duration_ms?: number;
-                status?: number;
-                error?: string;
-                error_type?: string;
-                gatewayCode?: string;
-                gatewayDiagnosis?: string;
-                gatewaySuggestion?: string;
-            }>('test_model_connectivity', {
-                model: targetModel,
-                targetAccountId: testTargetAccountId || null,
-                override_ua: effectiveUa
-            });
-
-            let gatewayDiag = res.gatewayDiagnosis || '';
-            let gatewaySug = res.gatewaySuggestion || '';
-            let gatewayCode = res.gatewayCode || res.error_type || '';
-
-            if (!gatewayDiag && res.message && res.message.includes('【上游指纹门禁异常】')) {
-                gatewayCode = 'outdated_user_agent';
-                gatewayDiag = res.message;
-                if (res.error && res.error.includes('建议:')) {
-                    const parts = res.error.split('建议:');
-                    gatewaySug = parts[1]?.trim() || '';
-                }
-            } else if (!gatewayDiag && res.message && res.message.includes('【模型全池临时熔断】')) {
-                gatewayCode = 'model_pool_suspended';
-                gatewayDiag = res.message;
-                if (res.error && res.error.includes('建议:')) {
-                    const parts = res.error.split('建议:');
-                    gatewaySug = parts[1]?.trim() || '';
-                }
-            } else if (!gatewayDiag && (res.message?.includes('【网络请求异常') || res.error?.includes('网络请求异常') || res.error_type === 'upstream_network_error' || res.status === 502)) {
-                gatewayCode = 'upstream_network_error';
-                gatewayDiag = res.message || res.error || '请求上游接口时网络连接失败，未收到上游请求回报（非网关服务端故障，请排查网络或代理）。';
-                if (res.error && res.error.includes('建议:')) {
-                    const parts = res.error.split('建议:');
-                    gatewaySug = parts[1]?.trim() || '';
-                } else {
-                    gatewaySug = '请检查系统代理、上游节点连通性或本地网络设置，确保能正常连接上游服务，并在「超时设置」中调整分阶段传输预算。';
-                }
-            }
-
-            setUaSandboxResult({
-                testedUa: effectiveUa,
-                model: targetModel,
-                status: res.status,
-                durationMs: res.duration_ms,
-                success: res.success,
-                message: res.message,
-                error: res.error,
-                logId: res.log_id,
-                gatewayDiagnosis: gatewayDiag,
-                gatewaySuggestion: gatewaySug,
-                gatewayCode
-            });
-        } catch (err) {
-            const errStr = String(err);
-            setUaSandboxResult({
-                testedUa: effectiveUa,
-                model: targetModel,
-                status: 500,
-                success: false,
-                error: errStr,
-                message: `请求发起失败: ${errStr}`
-            });
-        } finally {
-            setUaSandboxTesting(false);
         }
     };
 
@@ -1065,24 +845,9 @@ export default function ApiProxy() {
         saveConfig(newConfig);
     };
 
-    const updateSchedulingConfig = (updates: Partial<StickySessionConfig>) => {
-        if (!appConfig) return;
-        const currentScheduling = appConfig.proxy.scheduling || { mode: 'Balance', max_wait_seconds: 60 };
-        const newScheduling = { ...currentScheduling, ...updates };
-
-        const newAppConfig = {
-            ...appConfig,
-            proxy: {
-                ...appConfig.proxy,
-                scheduling: newScheduling
-            }
-        };
-        saveConfig(newAppConfig);
-    };
-
     const updateAcpConfig = (updates: Partial<AcpConfig>) => {
         if (!appConfig) return;
-        const currentAcp: AcpConfig = appConfig.proxy.acp ?? { enabled: false };
+        const currentAcp: AcpConfig = appConfig.proxy.acp ?? {};
         updateProxyConfig({ acp: { ...currentAcp, ...updates } });
     };
 
@@ -1101,45 +866,6 @@ export default function ApiProxy() {
             }
         };
         saveConfig(newConfig);
-    };
-
-    const updateCircuitBreakerConfig = (newBreakerConfig: CircuitBreakerConfig) => {
-        if (!appConfig) return;
-        const newConfig = {
-            ...appConfig,
-            circuit_breaker: newBreakerConfig
-        };
-        saveConfig(newConfig);
-    };
-
-    const handleClearSessionBindings = () => {
-        setIsClearBindingsConfirmOpen(true);
-    };
-
-    const executeClearSessionBindings = async () => {
-        setIsClearBindingsConfirmOpen(false);
-        try {
-            await invoke('clear_proxy_session_bindings');
-            showToast(t('common.success'), 'success');
-        } catch (error) {
-            console.error('Failed to clear session bindings:', error);
-            showToast(`${t('common.error')}: ${error}`, 'error');
-        }
-    };
-
-    const handleClearRateLimits = () => {
-        setIsClearRateLimitsConfirmOpen(true);
-    };
-
-    const executeClearRateLimits = async () => {
-        setIsClearRateLimitsConfirmOpen(false);
-        try {
-            await invoke('clear_all_proxy_rate_limits');
-            showToast(t('common.success'), 'success');
-        } catch (error) {
-            console.error('Failed to clear rate limits:', error);
-            showToast(`${t('common.error')}: ${error}`, 'error');
-        }
     };
 
     const handleToggle = async () => {
@@ -1254,7 +980,7 @@ client = Anthropic(
     api_key="${apiKey}"
 )
 
-# Note: Antigravity lets you call any model via the Anthropic SDK
+# Note: Agy ACP lets you call any model via the Anthropic SDK
 response = client.messages.create(
     model="${modelId}",
     max_tokens=1024,
@@ -1270,7 +996,7 @@ print(response.content[0].text)`;
             return `# Requires: pip install google-generativeai
 import google.generativeai as genai
 
-# Use the Antigravity proxy address (recommended: 127.0.0.1)
+# Use the Agy ACP proxy address (recommended: 127.0.0.1)
 genai.configure(
     api_key="${apiKey}",
     transport='rest',
@@ -1292,10 +1018,9 @@ client = OpenAI(
 )
 
 # IMPORTANT — model availability:
-#   "${modelId}" must be an image model your selected account actually has.
-#   Check the model list on the left: not every account exposes every image model
-#   (e.g. some accounts only have gemini-3.1-flash-image, not gemini-3-pro-image).
-#   Requesting a model the account lacks fails with:
+#   "${modelId}" must be an image model exposed by the single agy account
+#   currently signed in to ACP (check the model list on the left).
+#   Requesting an unavailable model fails with:
 #     404 "Requested entity was not found"
 #   To keep using a different name, add an explicit mapping in the Model Routing Center.
 
@@ -1364,38 +1089,6 @@ print(response.choices[0].message.content)`;
                             </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2.5 bg-white dark:bg-base-100 p-1.5 rounded-xl border border-gray-100 dark:border-gray-700/50 shadow-sm">
-                            {/* 仅暴露真实配额模型开关 */}
-                            <label
-                                className="flex items-center gap-2 px-3 py-1 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/80 dark:bg-base-200 cursor-pointer hover:bg-gray-100 dark:hover:bg-base-300 transition-colors h-9 select-none"
-                                title={t('proxy.router.only_raw_quota_models_tooltip')}
-                            >
-                                <span className="text-xs font-medium text-gray-700 dark:text-gray-300 whitespace-nowrap">
-                                    {t('proxy.router.only_raw_quota_models')}
-                                </span>
-                                <input
-                                    type="checkbox"
-                                    className="toggle toggle-sm bg-gray-300 dark:bg-gray-700 border-gray-400 dark:border-gray-600 checked:bg-blue-600 checked:border-blue-600 cursor-pointer"
-                                    checked={appConfig.proxy.only_raw_quota_models ?? false}
-                                    onChange={(e) => updateProxyConfig({ only_raw_quota_models: e.target.checked })}
-                                />
-                            </label>
-
-                            {/* 隐藏官方客户端未展示模型开关 (Issue #4358) */}
-                            <label
-                                className="flex items-center gap-2 px-3 py-1 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/80 dark:bg-base-200 cursor-pointer hover:bg-gray-100 dark:hover:bg-base-300 transition-colors h-9 select-none"
-                                title={t('proxy.router.hide_unlisted_official_models_tooltip')}
-                            >
-                                <span className="text-xs font-medium text-gray-700 dark:text-gray-300 whitespace-nowrap">
-                                    {t('proxy.router.hide_unlisted_official_models')}
-                                </span>
-                                <input
-                                    type="checkbox"
-                                    className="toggle toggle-sm bg-gray-300 dark:bg-gray-700 border-gray-400 dark:border-gray-600 checked:bg-blue-600 checked:border-blue-600 cursor-pointer"
-                                    checked={appConfig.proxy.hide_unlisted_official_models ?? false}
-                                    onChange={(e) => updateProxyConfig({ hide_unlisted_official_models: e.target.checked })}
-                                />
-                            </label>
-
                             {/* 预设选择下拉框 */}
                             <div className="relative min-w-[140px]">
                                 <select
@@ -1503,11 +1196,59 @@ print(response.choices[0].message.content)`;
                         </div>
                     </div>
 
-                    {/* 全局模型-账号定向绑定 (Fixes #4004) */}
-                    <ModelAccountBindingManager
-                        bindings={appConfig.proxy.model_bindings}
-                        onChange={(newBindings) => updateProxyConfig({ model_bindings: newBindings })}
-                    />
+                    {/* 模型黑名单 (blocked_models) */}
+                    <div className="bg-gray-50/50 dark:bg-white/5 p-3 rounded-xl border border-gray-100 dark:border-white/5 space-y-2.5">
+                        <div>
+                            <h3 className="text-xs font-bold text-gray-900 dark:text-white">
+                                {t('proxy.router.blocked_models_label')}
+                            </h3>
+                            <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
+                                {t('proxy.router.blocked_models_desc')}
+                            </p>
+                        </div>
+                        {(appConfig.proxy.blocked_models?.length ?? 0) > 0 ? (
+                            <div className="flex flex-wrap gap-1.5">
+                                {appConfig.proxy.blocked_models!.map(pattern => (
+                                    <span key={pattern} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-base-100 border border-gray-200 dark:border-base-300 text-xs font-mono text-gray-700 dark:text-gray-200">
+                                        {pattern}
+                                        <button
+                                            type="button"
+                                            onClick={() => updateProxyConfig({ blocked_models: (appConfig.proxy.blocked_models || []).filter(item => item !== pattern) })}
+                                            className="text-gray-400 hover:text-red-500 transition-colors"
+                                            aria-label={pattern}
+                                        >
+                                            <X size={12} />
+                                        </button>
+                                    </span>
+                                ))}
+                            </div>
+                        ) : (
+                            <p className="text-[11px] text-gray-400 dark:text-gray-500 italic">{t('proxy.router.blocked_models_empty')}</p>
+                        )}
+                        <div className="flex gap-2">
+                            <input
+                                type="text"
+                                value={blockedModelDraft}
+                                onChange={(e) => setBlockedModelDraft(e.target.value)}
+                                placeholder={t('proxy.router.blocked_models_placeholder')}
+                                className="flex-1 px-3 py-1.5 rounded-lg border border-gray-200 dark:border-base-300 bg-white dark:bg-base-100 text-xs font-mono text-gray-900 dark:text-base-content"
+                            />
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const value = blockedModelDraft.trim();
+                                    if (!value) return;
+                                    const next = Array.from(new Set([...(appConfig.proxy.blocked_models || []), value]));
+                                    updateProxyConfig({ blocked_models: next });
+                                    setBlockedModelDraft('');
+                                }}
+                                className="btn btn-sm btn-outline text-xs gap-1"
+                            >
+                                <Plus size={12} />
+                                {t('common.add')}
+                            </button>
+                        </div>
+                    </div>
 
                     <div className="flex items-center justify-between mb-3">
                         <div className="flex flex-col gap-1">
@@ -1831,7 +1572,7 @@ print(response.choices[0].message.content)`;
                                 ? 'bg-gray-100/80 text-gray-700 border-gray-200/90 dark:bg-base-200 dark:text-gray-300 dark:border-base-300'
                                 : 'bg-emerald-50 text-emerald-700 border-emerald-200/90 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60'
                         } ${testStatus.logId ? 'cursor-pointer hover:shadow-xs hover:border-emerald-400 dark:hover:border-emerald-600 hover:scale-[1.02] active:scale-95' : ''}`}
-                        title={testStatus.logId ? `${testStatus.accountEmail ? `${t('proxy.supported_models.account_label', { email: testStatus.accountEmail, defaultValue: 'Account: {{email}}' })}\n` : ''}${t('proxy.supported_models.view_detail')}` : undefined}
+                        title={testStatus.logId ? t('proxy.supported_models.view_detail') : undefined}
                     >
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
                         <span>{testStatus.durationMs != null ? `${testStatus.durationMs}ms` : '200 OK'}</span>
@@ -2008,65 +1749,6 @@ print(response.choices[0].message.content)`;
                         <span>{t('proxy.supported_models.title')}</span>
                     </h2>
                     <div className="flex items-center gap-2 flex-wrap shrink-0">
-                        {/* 自定义账号选择器（彻底解决原生 select 在部分系统/WKWebView 下弹窗失效问题） */}
-                        <div className="relative inline-flex items-center" ref={accountDropdownRef}>
-                            <button
-                                type="button"
-                                onClick={() => setAccountDropdownOpen(prev => !prev)}
-                                className="flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-gray-100 hover:bg-gray-200/70 dark:bg-base-200 dark:hover:bg-base-300 border border-gray-200/90 dark:border-base-300 shadow-2xs transition-all cursor-pointer text-[11px] font-semibold text-gray-700 dark:text-gray-200 select-none active:scale-95"
-                                title={t('proxy.supported_models.select_account')}
-                            >
-                                <Bot size={13} className="text-amber-500 shrink-0" />
-                                <span className="max-w-[170px] truncate text-left">
-                                    {testTargetAccountId
-                                        ? availableAccounts.find(a => a.id === testTargetAccountId)?.email || testTargetAccountId
-                                        : t('proxy.supported_models.auto_dispatch')}
-                                </span>
-                                <ChevronDown size={11} className={cn("text-gray-400 shrink-0 transition-transform duration-200", accountDropdownOpen && "rotate-180")} />
-                            </button>
-
-                            {accountDropdownOpen && (
-                                <div className="absolute left-0 sm:right-0 sm:left-auto top-full mt-1.5 w-64 max-h-64 overflow-y-auto bg-white dark:bg-base-100 rounded-xl shadow-xl border border-gray-200 dark:border-base-300 py-1 z-50 animate-in fade-in zoom-in-95 duration-100">
-                                    <div
-                                        onClick={() => {
-                                            setTestTargetAccountId('');
-                                            setAccountDropdownOpen(false);
-                                        }}
-                                        className={cn(
-                                            "flex items-center justify-between px-3 py-2 text-xs cursor-pointer transition-colors hover:bg-amber-50 dark:hover:bg-amber-950/30",
-                                            !testTargetAccountId ? "text-amber-600 dark:text-amber-400 font-bold bg-amber-50/60 dark:bg-amber-950/20" : "text-gray-700 dark:text-gray-200"
-                                        )}
-                                    >
-                                        <div className="flex items-center gap-2 truncate">
-                                            <Bot size={13} className="text-amber-500 shrink-0" />
-                                            <span className="truncate">{t('proxy.supported_models.auto_dispatch')}</span>
-                                        </div>
-                                        {!testTargetAccountId && <Check size={13} className="text-amber-600 dark:text-amber-400 shrink-0" />}
-                                    </div>
-                                    {availableAccounts.length > 0 && <div className="h-px bg-gray-100 dark:bg-base-200 my-1" />}
-                                    {availableAccounts.map(acc => {
-                                        const isSelected = testTargetAccountId === acc.id;
-                                        return (
-                                            <div
-                                                key={acc.id}
-                                                onClick={() => {
-                                                    setTestTargetAccountId(acc.id);
-                                                    setAccountDropdownOpen(false);
-                                                }}
-                                                className={cn(
-                                                    "flex items-center justify-between px-3 py-2 text-xs cursor-pointer transition-colors hover:bg-gray-100 dark:hover:bg-base-200",
-                                                    isSelected ? "text-blue-600 dark:text-blue-400 font-bold bg-blue-50/60 dark:bg-blue-950/20" : "text-gray-700 dark:text-gray-200"
-                                                )}
-                                            >
-                                                <span className="truncate" title={acc.email}>{acc.email}</span>
-                                                {isSelected && <Check size={13} className="text-blue-600 dark:text-blue-400 shrink-0" />}
-                                            </div>
-                                        );
-                                    })}
-                                </div>
-                            )}
-                        </div>
-
                         {/* 批量测活按钮 */}
                         <button
                             className={`btn btn-xs h-7 min-h-0 px-2.5 rounded-lg gap-1.5 font-semibold text-[11px] shadow-2xs transition-all active:scale-95 ${
@@ -2612,7 +2294,7 @@ print(response.choices[0].message.content)`;
                                             <div className={`w-2.5 h-2.5 rounded-full shrink-0 ${status.running ? 'bg-emerald-500 shadow-xs shadow-emerald-500/50 animate-pulse' : 'bg-gray-400 dark:bg-gray-500'}`} />
                                             <span className={`text-xs font-semibold whitespace-nowrap ${status.running ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-500 dark:text-gray-400'}`}>
                                                 {status.running
-                                                    ? `${t('proxy.status.running')} (${status.active_accounts} ${t('common.accounts')})`
+                                                    ? t('proxy.status.running')
                                                     : t('proxy.status.stopped')}
                                             </span>
                                         </div>
@@ -2946,253 +2628,6 @@ print(response.choices[0].message.content)`;
                                 </p>
                             </div>
 
-                            {/* User-Agent Overrides */}
-                            <div className="border-t border-gray-100 dark:border-base-200 pt-3.5 mt-3.5">
-                                <div className="flex items-center justify-between mb-2">
-                                    <label className="text-xs font-semibold text-gray-700 dark:text-gray-200 inline-flex items-center gap-1">
-                                        {t('proxy.config.request.user_agent', { defaultValue: 'User-Agent Override' })}
-                                        <HelpTooltip text={t('proxy.config.request.user_agent_tooltip', { defaultValue: 'Override the User-Agent header sent to upstream APIs.' })} />
-                                    </label>
-                                    <input
-                                        type="checkbox"
-                                        className="toggle toggle-sm bg-gray-200 dark:bg-base-300 border-gray-300 dark:border-base-300 checked:bg-blue-600 checked:border-blue-600"
-                                        checked={!!appConfig.proxy.user_agent_override}
-                                        onChange={(e) => {
-                                            const enabled = e.target.checked;
-                                            if (enabled) {
-                                                // 恢复保存的覆盖值，或默认使用官方现代 Hub 指纹
-                                                let restoredValue = appConfig.proxy.saved_user_agent || DEFAULT_RECOMMENDED_HUB_UA;
-                                                // 如果旧配置遗留了 4.3.0 或非 Hub 指纹，升级为官方 Hub 默认
-                                                if (!restoredValue.startsWith('antigravity/hub/')) {
-                                                    restoredValue = DEFAULT_RECOMMENDED_HUB_UA;
-                                                }
-                                                updateProxyConfig({
-                                                    user_agent_override: restoredValue,
-                                                    saved_user_agent: restoredValue
-                                                });
-                                            } else {
-                                                // Disable active override but keep saved value
-                                                updateProxyConfig({ user_agent_override: undefined });
-                                            }
-                                        }}
-                                    />
-                                </div>
-
-                                {!!appConfig.proxy.user_agent_override && (
-                                    <div className="space-y-2.5 animate-in fade-in slide-in-from-top-1 duration-200">
-                                        <input
-                                            type="text"
-                                            value={appConfig.proxy.user_agent_override}
-                                            onChange={(e) => {
-                                                const newValue = e.target.value;
-                                                updateProxyConfig({
-                                                    user_agent_override: newValue,
-                                                    saved_user_agent: newValue
-                                                });
-                                            }}
-                                            className="w-full px-3 py-1.5 border border-gray-300 dark:border-base-300 rounded-lg bg-white dark:bg-base-200 text-xs font-mono text-gray-900 dark:text-base-content focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                                            placeholder={t('proxy.config.request.user_agent_placeholder', { defaultValue: 'Enter custom User-Agent string...' })}
-                                        />
-                                        <div className="bg-gray-50 dark:bg-base-200 border border-gray-200 dark:border-base-300 rounded-lg p-2.5 text-xs text-gray-600 dark:text-gray-400 font-mono break-all flex items-center justify-between">
-                                            <div className="truncate mr-2">
-                                                <span className="font-bold text-gray-700 dark:text-gray-300 select-none mr-2">{t('common.example', { defaultValue: 'Example' })}:</span>
-                                                {latestHubUa}
-                                            </div>
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    updateProxyConfig({
-                                                        user_agent_override: latestHubUa,
-                                                        saved_user_agent: latestHubUa
-                                                    });
-                                                    showToast(t('proxy.config.request.user_agent_restored_success', { defaultValue: '已恢复官方默认 Hub User-Agent' }), 'success');
-                                                }}
-                                                className="px-2 py-0.5 text-[10px] bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded hover:bg-blue-100 dark:hover:bg-blue-900/50 shrink-0 font-sans"
-                                            >
-                                                填入推荐值
-                                            </button>
-                                        </div>
-
-                                        {/* 风险提示卡片 */}
-                                        <div className="p-3 bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/40 rounded-xl flex items-start gap-2.5">
-                                            <AlertTriangle size={16} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                                            <div className="text-xs text-amber-900 dark:text-amber-200 space-y-1">
-                                                <div className="font-semibold flex items-center gap-1.5">
-                                                    {t('proxy.config.request.user_agent_risk_title', { defaultValue: '风险提示' })}
-                                                </div>
-                                                <p className="leading-relaxed opacity-90 text-[11px]">
-                                                    {t('proxy.config.request.user_agent_risk_desc', {
-                                                        version: latestHubVersion,
-                                                        defaultValue: `自定义 User-Agent 可能会影响出站请求的协议兼容性。Google Cloud Code 上游对新一代旗舰模型（如 Gemini 4 Argon 等）实施了严格的客户端指纹门禁。若填入非 Hub 签名格式（如 antigravity/4.3.0 等旧 IDE 指纹）或版本过旧（低于官方最新基准 ${latestHubVersion}），上游将直接返回 HTTP 404 (Requested entity was not found)，并可能导致网关账号池被临时保护性熔断挂起 15 分钟。若不了解上游指纹协议细节，请谨慎操作或保持默认。`
-                                                    })}
-                                                </p>
-                                            </div>
-                                        </div>
-
-                                        {/* 🧪 User-Agent & Argon 门禁沙盒联调测试组件 */}
-                                        <div className="mt-3 p-3 bg-blue-50/40 dark:bg-blue-950/20 border border-blue-200/60 dark:border-blue-900/40 rounded-xl space-y-2.5">
-                                            <div className="flex items-center justify-between">
-                                                <div className="flex items-center gap-2">
-                                                    <span className="text-xs font-bold text-blue-700 dark:text-blue-300 flex items-center gap-1.5">
-                                                        <Sparkles size={14} className="text-blue-500" />
-                                                        {t('proxy.config.request.user_agent_sandbox_test_title', { defaultValue: 'User-Agent 与 Argon 门禁沙盒联调测试' })}
-                                                    </span>
-                                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-300">
-                                                        实测组件
-                                                    </span>
-                                                </div>
-                                            </div>
-
-                                            <p className="text-[11px] text-gray-600 dark:text-gray-400">
-                                                {t('proxy.config.request.user_agent_sandbox_test_desc', { defaultValue: '可实时模拟不同 User-Agent 指纹并向网关发送 Argon 连通性测试请求，观察网关的定向检测与诊断输出。' })}
-                                            </p>
-
-                                            {/* 快速指纹预设按钮 */}
-                                            <div className="flex flex-wrap items-center gap-1.5">
-                                                <span className="text-[10px] font-semibold text-gray-500 select-none">一键模拟:</span>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleRunUaSandboxTest('antigravity/4.3.0 darwin/arm64', 'gemini-4-argon')}
-                                                    disabled={uaSandboxTesting}
-                                                    className="px-2 py-1 text-[11px] bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 dark:hover:bg-rose-900/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-900/40 rounded-lg flex items-center gap-1 transition-all active:scale-95"
-                                                >
-                                                    <span>⚠️ 注入旧版 4.3.0 指纹 (触发 404 门禁诊断)</span>
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleRunUaSandboxTest(latestHubUa, 'gemini-4-argon')}
-                                                    disabled={uaSandboxTesting}
-                                                    className="px-2 py-1 text-[11px] bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:hover:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/40 rounded-lg flex items-center gap-1 transition-all active:scale-95"
-                                                >
-                                                    <span>✅ 注入官方最新 Hub 指纹 (正常连通)</span>
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleRunUaSandboxTest('antigravity/hub/2.24.0 (aidev_client; os_type=windows; arch=amd64; cl=1008300195)', 'gemini-4-argon')}
-                                                    disabled={uaSandboxTesting}
-                                                    className="px-2 py-1 text-[11px] bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/30 dark:hover:bg-blue-900/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900/40 rounded-lg flex items-center gap-1 transition-all active:scale-95"
-                                                >
-                                                    <span>⚡ 注入官方 Hub 2.24.0 (基准通过)</span>
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleRunUaSandboxTest(undefined, 'simulate_no_response')}
-                                                    disabled={uaSandboxTesting}
-                                                    className="px-2 py-1 text-[11px] bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/30 dark:hover:bg-purple-900/40 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-900/40 rounded-lg flex items-center gap-1 transition-all active:scale-95"
-                                                >
-                                                    <span>🌐 模拟无请求回报 (网络超时/上游未响应)</span>
-                                                </button>
-                                            </div>
-
-                                            {/* 测试操作栏 */}
-                                            <div className="flex items-center gap-2 pt-1">
-                                                <select
-                                                    value={uaSandboxModel}
-                                                    onChange={(e) => setUaSandboxModel(e.target.value)}
-                                                    className="select select-xs border-gray-300 dark:border-base-300 bg-white dark:bg-base-100 text-xs rounded-lg flex-1 font-mono"
-                                                >
-                                                    <option value="gemini-4-neon-high">gemini-4-neon-high (Gemini 4 Neon)</option>
-                                                    <option value="gemini-4-carbon-high">gemini-4-carbon-high (Gemini 4 Carbon)</option>
-                                                    <option value="gemini-pro-orchestrator-neon">gemini-pro-orchestrator-neon (Orchestrator Neon)</option>
-                                                    <option value="gemini-pro-orchestrator">gemini-pro-orchestrator (Orchestrator Carbon)</option>
-                                                    <option value="gemini-4-argon">gemini-4-argon (旗舰高阶推理)</option>
-                                                    <option value="gemini-pro-orchestrator-argon">gemini-pro-orchestrator-argon (Orchestrator Argon)</option>
-                                                    <option value="gemini-pro-orchestrator-g1-pro">gemini-pro-orchestrator-g1-pro (Orchestrator Argon Legacy)</option>
-                                                    <option value="gemini-4-argon-low">gemini-4-argon-low (轻量推理)</option>
-                                                    <option value="simulate_no_response">[模拟故障] 无请求回报 (上游网络超时与阶段中断)</option>
-                                                    <option value="claude-opus-5-5">claude-opus-5-5</option>
-                                                    <option value="claude-sonnet-4-6">claude-sonnet-4-6</option>
-                                                    <option value="gemini-2.5-pro">gemini-2.5-pro</option>
-                                                </select>
-
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleRunUaSandboxTest()}
-                                                    disabled={uaSandboxTesting}
-                                                    className="btn btn-xs btn-primary text-white font-medium flex items-center gap-1 px-3 shadow-xs"
-                                                >
-                                                    {uaSandboxTesting ? (
-                                                        <>
-                                                            <RefreshCw size={12} className="animate-spin" />
-                                                            正在发送测试...
-                                                        </>
-                                                    ) : (
-                                                        <>
-                                                            <Zap size={12} />
-                                                            发送测试请求
-                                                        </>
-                                                    )}
-                                                </button>
-                                            </div>
-
-                                            {/* 测试结果看板 */}
-                                            {uaSandboxResult && (
-                                                <div className="p-3 bg-white dark:bg-base-100 rounded-lg border border-gray-200 dark:border-base-300 space-y-2 text-xs animate-in fade-in duration-200">
-                                                    <div className="flex items-center justify-between pb-1.5 border-b border-gray-100 dark:border-base-200">
-                                                        <div className="flex items-center gap-2">
-                                                            <span className="font-semibold text-gray-700 dark:text-gray-300">测试结果:</span>
-                                                            <span
-                                                                className={`px-2 py-0.5 rounded text-[11px] font-bold ${
-                                                                    uaSandboxResult.success
-                                                                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                                                                        : uaSandboxResult.status === 502 || uaSandboxResult.gatewayCode === 'upstream_network_error'
-                                                                        ? 'bg-purple-100 text-purple-700 dark:bg-purple-950/50 dark:text-purple-300'
-                                                                        : 'bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300'
-                                                                }`}
-                                                            >
-                                                                {uaSandboxResult.success ? 'HTTP 200 OK' : uaSandboxResult.status === 502 ? 'HTTP 502 (无请求回报)' : `HTTP ${uaSandboxResult.status || 'ERROR'}`}
-                                                            </span>
-                                                            {uaSandboxResult.durationMs !== undefined && (
-                                                                <span className="text-[10px] text-gray-400">
-                                                                    耗时: {uaSandboxResult.durationMs}ms
-                                                                </span>
-                                                            )}
-                                                        </div>
-                                                        <span className="text-[10px] font-mono text-gray-400">
-                                                            模型: {uaSandboxResult.model}
-                                                        </span>
-                                                    </div>
-
-                                                    <div className="text-[11px] text-gray-600 dark:text-gray-400 font-mono break-all">
-                                                        <span className="font-bold text-gray-500 mr-1 select-none">出站指纹:</span>
-                                                        {uaSandboxResult.testedUa}
-                                                    </div>
-
-                                                    {/* 网关双轨制定向诊断 (Highlight) */}
-                                                    {uaSandboxResult.gatewayDiagnosis ? (
-                                                        <div className="p-2.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/60 rounded-lg space-y-1.5">
-                                                            <div className="text-amber-800 dark:text-amber-200 font-bold flex items-center gap-1.5 text-xs">
-                                                                <AlertTriangle size={14} className="text-amber-500" />
-                                                                网关双轨制定向诊断 ({uaSandboxResult.gatewayCode || 'gateway_error'})
-                                                            </div>
-                                                            <div className="text-amber-900 dark:text-amber-100 text-[11px] leading-relaxed">
-                                                                {uaSandboxResult.gatewayDiagnosis}
-                                                            </div>
-                                                            {uaSandboxResult.gatewaySuggestion && (
-                                                                <div className="text-amber-700 dark:text-amber-300 text-[11px] pt-1 border-t border-amber-200 dark:border-amber-800/40">
-                                                                    <span className="font-semibold">💡 修复建议: </span>
-                                                                    {uaSandboxResult.gatewaySuggestion}
-                                                                </div>
-                                                            )}
-                                                        </div>
-                                                    ) : uaSandboxResult.success ? (
-                                                        <div className="p-2 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/40 rounded-lg text-emerald-800 dark:text-emerald-200 text-[11px] flex items-center gap-1.5">
-                                                            <CheckCircle size={14} className="text-emerald-500 shrink-0" />
-                                                            连通性测试通过！出站 User-Agent 指纹符合 Google Cloud Code 官方门禁规范。
-                                                        </div>
-                                                    ) : (
-                                                        <div className="p-2 bg-gray-50 dark:bg-base-200 rounded-lg text-gray-700 dark:text-gray-300 text-[11px] font-mono break-all">
-                                                            {uaSandboxResult.error || uaSandboxResult.message || '未知错误'}
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            )}
-                                        </div>
-                                    </div>
-                                )}
-                            </div>
-
-
                             </div>
                         )}
 
@@ -3207,9 +2642,7 @@ print(response.choices[0].message.content)`;
                                 >
                                     <TimeoutSettings
                                         streamConfig={appConfig.proxy.stream_timeouts}
-                                        uploadConfig={appConfig.proxy.upload_timeouts}
                                         onStreamChange={(timeoutConfig) => updateProxyConfig({ stream_timeouts: timeoutConfig })}
-                                        onUploadChange={(timeoutConfig) => updateProxyConfig({ upload_timeouts: timeoutConfig })}
                                         onSave={handleSaveProxySettings}
                                     />
                                 </CollapsibleCard>
@@ -3310,299 +2743,16 @@ print(response.choices[0].message.content)`;
                 {
                     !configLoading && !configError && appConfig && activeMenuTab === 'settings' && (
                         <div className="space-y-4">
-                            {/* ACP Upstream Mode (agy acp) */}
+                            {/* ACP Upstream (agy acp) */}
                             <CollapsibleCard
                                 title={t('proxy.config.acp.title')}
                                 icon={<Terminal size={18} className="text-blue-500" />}
-                                enabled={appConfig.proxy.acp?.enabled ?? false}
-                                onToggle={(enabled) => updateAcpConfig({ enabled })}
-                                defaultExpanded={appConfig.proxy.acp?.enabled ?? false}
+                                defaultExpanded={true}
                             >
                                 <AcpUpstreamSettings
                                     config={appConfig.proxy.acp}
                                     onChange={updateAcpConfig}
                                 />
-                            </CollapsibleCard>
-
-                            {/* Account Scheduling & Rotation */}
-                            <CollapsibleCard
-                                title={t('proxy.config.scheduling.title')}
-                                icon={<RefreshCw size={18} className="text-indigo-500" />}
-                            >
-                                <div className="space-y-4">
-                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                        <div className="space-y-3">
-                                            <div className="flex items-center justify-between">
-                                                <label className="text-xs font-medium text-gray-700 dark:text-gray-300 inline-flex items-center gap-1">
-                                                    {t('proxy.config.scheduling.mode')}
-                                                    <HelpTooltip
-                                                        text={t('proxy.config.scheduling.mode_tooltip')}
-                                                        placement="right"
-                                                    />
-                                                </label>
-                                                <div className="flex items-center gap-3">
-                                                    {/* [MOVED] Clear Rate Limit button moved to CircuitBreaker component */}
-                                                    <button
-                                                        onClick={handleClearSessionBindings}
-                                                        className="text-[10px] text-indigo-500 hover:text-indigo-600 transition-colors flex items-center gap-1"
-                                                        title={t('proxy.config.scheduling.clear_bindings_tooltip')}
-                                                    >
-                                                        <Trash2 size={12} />
-                                                        {t('proxy.config.scheduling.clear_bindings')}
-                                                    </button>
-                                                </div>
-                                            </div>
-                                            <div className="grid grid-cols-1 gap-2">
-                                                {(['CacheFirst', 'Balance', 'PerformanceFirst'] as const).map(mode => (
-                                                    <label
-                                                        key={mode}
-                                                        className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all duration-200 ${(appConfig.proxy.scheduling?.mode || 'Balance') === mode
-                                                            ? 'border-indigo-500 bg-indigo-50/30 dark:bg-indigo-900/10'
-                                                            : 'border-gray-100 dark:border-base-200 hover:border-indigo-200'
-                                                            }`}
-                                                    >
-                                                        <input
-                                                            type="radio"
-                                                            className="radio radio-xs radio-primary mt-1"
-                                                            checked={(appConfig.proxy.scheduling?.mode || 'Balance') === mode}
-                                                            onChange={() => updateSchedulingConfig({ mode })}
-                                                        />
-                                                        <div className="space-y-1">
-                                                            <div className="text-xs font-bold text-gray-900 dark:text-base-content">
-                                                                {t(`proxy.config.scheduling.modes.${mode}`)}
-                                                            </div>
-                                                            <div className="text-[10px] text-gray-500 line-clamp-2">
-                                                                {t(`proxy.config.scheduling.modes_desc.${mode}`, {
-                                                                    defaultValue: mode === 'CacheFirst' ? 'Binds session to account, waits precisely if limited (Maximizes Prompt Cache hits).' :
-                                                                        mode === 'Balance' ? 'Binds session, auto-switches to available account if limited (Balanced cache & availability).' :
-                                                                            'No session binding, pure round-robin rotation (Best for high concurrency).'
-                                                                })}
-                                                            </div>
-                                                        </div>
-                                                    </label>
-                                                ))}
-                                            </div>
-                                        </div>
-
-                                        <div className="space-y-4 pt-1">
-                                            <div className="bg-gray-50/70 dark:bg-base-200 rounded-xl p-4 border border-gray-100 dark:border-base-300">
-                                                <div className="flex items-center justify-between mb-2">
-                                                    <label className="text-xs font-medium text-gray-700 dark:text-gray-300 inline-flex items-center gap-1">
-                                                        {t('proxy.config.scheduling.max_wait')}
-                                                        <HelpTooltip text={t('proxy.config.scheduling.max_wait_tooltip')} />
-                                                    </label>
-                                                    <span className="text-xs font-mono text-indigo-600 font-bold">
-                                                        {appConfig.proxy.scheduling?.max_wait_seconds ?? 60}s
-                                                    </span>
-                                                </div>
-                                                <input
-                                                    type="range"
-                                                    min="0"
-                                                    max="300"
-                                                    step="10"
-                                                    disabled={(appConfig.proxy.scheduling?.mode || 'Balance') !== 'CacheFirst'}
-                                                    className="range range-indigo range-xs"
-                                                    value={appConfig.proxy.scheduling?.max_wait_seconds ?? 60}
-                                                    onChange={(e) => {
-                                                        const parsed = parseInt(e.target.value, 10);
-                                                        updateSchedulingConfig({
-                                                            max_wait_seconds: Number.isNaN(parsed) ? 60 : Math.max(0, Math.min(300, parsed)),
-                                                        });
-                                                    }}
-                                                />
-                                                <div className="flex justify-between px-1 mt-1 text-[10px] text-gray-400 font-mono">
-                                                    <span>0s</span>
-                                                    <span>300s</span>
-                                                </div>
-                                            </div>
-
-                                            <div className="bg-gray-50/70 dark:bg-base-200 rounded-xl p-4 border border-gray-100 dark:border-base-300">
-                                                <div className="flex items-center justify-between mb-2">
-                                                    <label className="text-xs font-medium text-gray-700 dark:text-gray-300 inline-flex items-center gap-1">
-                                                        {t('proxy.config.scheduling.request_429_grace_ms', { defaultValue: '请求级 429 原地等待' })}
-                                                        <HelpTooltip text={t('proxy.config.scheduling.request_429_grace_ms_tooltip', { defaultValue: '无 retryDelay 的请求级 429 首轮在当前账号原地等待的时间；默认 1500ms，范围 200–10000ms。' })} />
-                                                    </label>
-                                                    <span className="text-xs font-mono text-indigo-600 font-bold">
-                                                        {appConfig.proxy.scheduling?.request_429_grace_ms ?? 1500}ms
-                                                    </span>
-                                                </div>
-                                                <input
-                                                    type="number"
-                                                    min={200}
-                                                    max={10000}
-                                                    step={100}
-                                                    value={appConfig.proxy.scheduling?.request_429_grace_ms ?? 1500}
-                                                    onChange={(e) => updateSchedulingConfig({ request_429_grace_ms: Math.max(200, Math.min(10000, parseInt(e.target.value) || 1500)) })}
-                                                    className="w-full px-3 py-1.5 border border-gray-300 dark:border-base-300 rounded-lg bg-white dark:bg-base-200 text-xs font-mono text-gray-900 dark:text-base-content focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none"
-                                                />
-                                            </div>
-
-                                            <div className="bg-gray-50/70 dark:bg-base-200 rounded-xl p-4 border border-gray-100 dark:border-base-300">
-                                                <div className="flex items-center justify-between mb-2">
-                                                    <label className="text-xs font-medium text-gray-700 dark:text-gray-300 inline-flex items-center gap-1">
-                                                        {t('proxy.config.scheduling.cache_settling_delay_ms', { defaultValue: 'KV 缓存就绪防竞争延迟' })}
-                                                        <HelpTooltip text={t('proxy.config.scheduling.cache_settling_delay_ms_tooltip', { defaultValue: '上一轮长文本未命中并构建新缓存后，本轮紧邻请求在发送前等待 KV 落盘的平滑窗口；默认 1000ms（设为 0 关闭），范围 0–5000ms。' })} />
-                                                    </label>
-                                                    <span className="text-xs font-mono text-indigo-600 font-bold">
-                                                        {appConfig.proxy.scheduling?.cache_settling_delay_ms ?? 1000}ms
-                                                    </span>
-                                                </div>
-                                                <input
-                                                    type="number"
-                                                    min={0}
-                                                    max={5000}
-                                                    step={100}
-                                                    value={appConfig.proxy.scheduling?.cache_settling_delay_ms ?? 1000}
-                                                    onChange={(e) => updateSchedulingConfig({ cache_settling_delay_ms: Math.max(0, Math.min(5000, parseInt(e.target.value) || 0)) })}
-                                                    className="w-full px-3 py-1.5 border border-gray-300 dark:border-base-300 rounded-lg bg-white dark:bg-base-200 text-xs font-mono text-gray-900 dark:text-base-content focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none"
-                                                />
-                                            </div>
-
-                                            <div className="bg-gray-50/70 dark:bg-base-200 rounded-xl p-4 border border-gray-100 dark:border-base-300">
-                                                <div className="flex items-center justify-between mb-2">
-                                                    <label className="text-xs font-medium text-gray-700 dark:text-gray-300 inline-flex items-center gap-1">
-                                                        {t('proxy.config.scheduling.max_spillover_accounts')}
-                                                        <HelpTooltip text={t('proxy.config.scheduling.max_spillover_accounts_tooltip')} />
-                                                    </label>
-                                                    <span className="text-xs font-mono text-indigo-600 font-bold">
-                                                        {(appConfig.proxy.scheduling?.max_spillover_accounts ?? 0) === 0
-                                                            ? t('proxy.config.scheduling.spillover_unlimited')
-                                                            : t('proxy.config.scheduling.spillover_count', { count: appConfig.proxy.scheduling?.max_spillover_accounts })}
-                                                    </span>
-                                                </div>
-                                                <input
-                                                    type="range"
-                                                    min="0"
-                                                    max="10"
-                                                    step="1"
-                                                    className="range range-indigo range-xs"
-                                                    value={appConfig.proxy.scheduling?.max_spillover_accounts ?? 0}
-                                                    onChange={(e) => updateSchedulingConfig({ max_spillover_accounts: parseInt(e.target.value) || 0 })}
-                                                />
-                                                <div className="flex justify-between px-1 mt-1 text-[10px] text-gray-400 font-mono">
-                                                    <span>0 ({t('proxy.config.scheduling.spillover_unlimited')})</span>
-                                                    <span>10</span>
-                                                </div>
-                                            </div>
-
-                                            <div className="bg-gray-50/70 dark:bg-base-200 rounded-xl p-4 border border-gray-100 dark:border-base-300">
-                                                <div className="flex items-center justify-between mb-2">
-                                                    <label className="text-xs font-medium text-gray-700 dark:text-gray-300 inline-flex items-center gap-1">
-                                                        {t('proxy.config.scheduling.affinity_scope', { defaultValue: 'Affinity Scope' })}
-                                                        <HelpTooltip text={t('proxy.config.scheduling.affinity_scope_tooltip', { defaultValue: 'Session: Binds by session ID (default, auto-normalizes multi-agent subtasks); API-Key: Binds all requests from the same API-Key to a single account (prevents prompt cache misses in multi-agent frameworks).' })} />
-                                                    </label>
-                                                    <div className="flex bg-slate-200/70 dark:bg-base-300 p-0.5 rounded-lg border border-slate-300/50 dark:border-white/5">
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => updateSchedulingConfig({ affinity_scope: 'session' })}
-                                                            className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-all ${
-                                                                (appConfig.proxy.scheduling?.affinity_scope || 'session') === 'session'
-                                                                    ? 'bg-white dark:bg-base-100 text-indigo-600 dark:text-indigo-400 shadow-sm'
-                                                                    : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'
-                                                            }`}
-                                                        >
-                                                            {t('proxy.config.scheduling.affinity_scopes.session', { defaultValue: 'Session ID' })}
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => updateSchedulingConfig({ affinity_scope: 'api_key' })}
-                                                            className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-all ${
-                                                                appConfig.proxy.scheduling?.affinity_scope === 'api_key'
-                                                                    ? 'bg-white dark:bg-base-100 text-indigo-600 dark:text-indigo-400 shadow-sm'
-                                                                    : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'
-                                                            }`}
-                                                        >
-                                                            {t('proxy.config.scheduling.affinity_scopes.api_key', { defaultValue: 'API-Key' })}
-                                                        </button>
-                                                    </div>
-                                                </div>
-                                                <p className="text-[10px] text-gray-500 leading-relaxed">
-                                                    {(appConfig.proxy.scheduling?.affinity_scope || 'session') === 'api_key'
-                                                        ? t('proxy.config.scheduling.affinity_scopes_desc.api_key', { defaultValue: 'Locks all requests from the same API-Key to one upstream account, maximizing cache hits for AutoGPT/Cindy multi-agent fleets.' })
-                                                        : t('proxy.config.scheduling.affinity_scopes_desc.session', { defaultValue: 'Binds accounts by session ID with automatic subtask prefix normalization (e.g. :step:N).' })}
-                                                </p>
-                                            </div>
-
-                                            <div className="p-3 bg-amber-50 dark:bg-amber-900/10 border border-amber-100 dark:border-amber-900/20 rounded-xl">
-                                                <p className="text-[10px] text-amber-700 dark:text-amber-500 leading-relaxed">
-                                                    <strong>{t('common.info')}:</strong> {t('proxy.config.scheduling.subtitle')}
-                                                </p>
-                                            </div>
-
-                                            {/* [FIX #820] Fixed Account Mode */}
-                                            <div className="bg-indigo-50 dark:bg-indigo-900/20 rounded-xl p-4 border border-indigo-200 dark:border-indigo-800">
-                                                <div className="flex items-center justify-between mb-3">
-                                                    <label className="text-xs font-medium text-gray-700 dark:text-gray-300 inline-flex items-center gap-1">
-                                                        🔒 {t('proxy.config.scheduling.fixed_account', { defaultValue: 'Fixed Account Mode' })}
-                                                        <HelpTooltip text={t('proxy.config.scheduling.fixed_account_tooltip', { defaultValue: 'When enabled, all API requests will use only the selected account instead of rotating between accounts.' })} />
-                                                    </label>
-                                                    <input
-                                                        type="checkbox"
-                                                        className="toggle toggle-sm toggle-primary"
-                                                        checked={preferredAccountId !== null}
-                                                        onChange={(e) => {
-                                                            if (e.target.checked) {
-                                                                // Enable fixed mode with first available account
-                                                                if (availableAccounts.length > 0) {
-                                                                    handleSetPreferredAccount(availableAccounts[0].id);
-                                                                }
-                                                            } else {
-                                                                // Disable fixed mode
-                                                                handleSetPreferredAccount(null);
-                                                            }
-                                                        }}
-                                                        disabled={!status.running}
-                                                    />
-                                                </div>
-                                                {preferredAccountId !== null && (
-                                                    <select
-                                                        className="select select-bordered select-sm w-full text-xs"
-                                                        value={preferredAccountId || ''}
-                                                        onChange={(e) => handleSetPreferredAccount(e.target.value || null)}
-                                                        disabled={!status.running}
-                                                    >
-                                                        {availableAccounts.map(account => (
-                                                            <option key={account.id} value={account.id}>
-                                                                {account.email}
-                                                            </option>
-                                                        ))}
-                                                    </select>
-                                                )}
-                                                {!status.running && (
-                                                    <p className="text-[10px] text-gray-500 mt-2">
-                                                        {t('proxy.config.scheduling.start_proxy_first', { defaultValue: 'Start the proxy service to configure fixed account mode.' })}
-                                                    </p>
-                                                )}
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    {/* Circuit Breaker Section */}
-                                    {appConfig.circuit_breaker && (
-                                        <div className="pt-4 border-t border-gray-100 dark:border-gray-700/50">
-                                            <div className="flex items-center justify-between mb-4">
-                                                <label className="text-xs font-medium text-gray-700 dark:text-gray-300 inline-flex items-center gap-1">
-                                                    {t('proxy.config.circuit_breaker.title', { defaultValue: 'Adaptive Circuit Breaker' })}
-                                                    <HelpTooltip text={t('proxy.config.circuit_breaker.tooltip', { defaultValue: 'Prevent continuous failures by exponentially backing off when quota is exhausted.' })} />
-                                                </label>
-                                                <input
-                                                    type="checkbox"
-                                                    className="toggle toggle-sm toggle-warning"
-                                                    checked={appConfig.circuit_breaker.enabled}
-                                                    onChange={(e) => updateCircuitBreakerConfig({ ...appConfig.circuit_breaker, enabled: e.target.checked })}
-                                                />
-                                            </div>
-
-                                            {appConfig.circuit_breaker.enabled && (
-                                                <CircuitBreaker
-                                                    config={appConfig.circuit_breaker}
-                                                    onChange={updateCircuitBreakerConfig}
-                                                    onClearRateLimits={handleClearRateLimits}
-                                                />
-                                            )}
-                                        </div>
-                                    )}
-                                </div>
                             </CollapsibleCard>
 
                             {/* 全局提示词与多模态设置 (Global Prompt & Multimodal Config) */}
@@ -3850,26 +3000,6 @@ print(response.choices[0].message.content)`;
                     isDestructive={true}
                     onConfirm={executeGenerateApiKey}
                     onCancel={() => setIsRegenerateKeyConfirmOpen(false)}
-                />
-
-                <ModalDialog
-                    isOpen={isClearBindingsConfirmOpen}
-                    title={t('proxy.dialog.clear_bindings_title') || '清除会话绑定'}
-                    message={t('proxy.dialog.clear_bindings_msg') || '确定要清除所有会话与账号的绑定映射吗？'}
-                    type="confirm"
-                    isDestructive={true}
-                    onConfirm={executeClearSessionBindings}
-                    onCancel={() => setIsClearBindingsConfirmOpen(false)}
-                />
-
-                <ModalDialog
-                    isOpen={isClearRateLimitsConfirmOpen}
-                    title={t('proxy.dialog.clear_rate_limits_title') || '清除限流记录'}
-                    message={t('proxy.dialog.clear_rate_limits_confirm') || '确定要清除所有本地限流记录吗？'}
-                    type="confirm"
-                    isDestructive={true}
-                    onConfirm={executeClearRateLimits}
-                    onCancel={() => setIsClearRateLimitsConfirmOpen(false)}
                 />
 
                 <ModalDialog

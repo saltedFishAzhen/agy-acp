@@ -244,7 +244,7 @@ export function buildHarObject(log: ProxyRequestLog): HarRoot {
             wait: waitTime,
             receive: receiveTime,
         },
-        comment: `Antigravity Proxy Request ID: ${log.id}`,
+        comment: `Agy ACP Request ID: ${log.id}`,
     };
 
     const entries: HarEntry[] = [entry];
@@ -308,7 +308,7 @@ export function buildHarObject(log: ProxyRequestLog): HarRoot {
         model: log.upstream_model || log.mapped_model || log.model,
         endpoint: upstreamUrl,
     };
-    entry.comment = `[1/2 客户端 -> 网关 | Client -> Gateway] Antigravity Request ID: ${log.id}`;
+    entry.comment = `[1/2 客户端 -> 网关 | Client -> Gateway] Agy ACP Request ID: ${log.id}`;
 
     // 2. 追加第二个独立的 HAR Entry (网关 -> 上游端点)，使任何 HAR 查看工具都能清晰看到完整的转出报文与上游响应！
     const upstreamEntry: HarEntry = {
@@ -345,9 +345,9 @@ export function buildHarObject(log: ProxyRequestLog): HarRoot {
         log: {
             version: '1.2',
             creator: {
-                name: 'Antigravity Gateway',
+                name: 'Agy ACP Gateway',
                 version: '4.9.8-beta.7',
-                comment: 'Exported from Antigravity Manager Traffic Monitor',
+                comment: 'Exported from Agy ACP Traffic Monitor',
             },
             pages: [],
             entries,

@@ -10,35 +10,27 @@
 //! 1. 思考块正常实时透传给下游客户端，确保首字延迟（TTFT）与实时思考动画丝滑展示；
 //! 2. 拦截流末尾的过早终止符（`finishReason: "STOP"` 与 `[DONE]`），不向客户端发射；
 //! 3. 向客户端发射 SSE 心跳注释（`: auto-healing empty thinking\n\n`）保持连接存活；
-//! 4. 自动构造带原上下文的自愈续跑请求（根据语言自适应追加 `"继续"` 或 `"Continue."`），在相同账号上并发起上游调用；
+//! 4. 自动构造带原上下文的自愈续跑请求（根据语言自适应追加 `"继续"` 或 `"Continue."`），再次调用上游；
 //! 5. 将上游续跑流无缝缝合至当前下游客户端连接；
 //! 6. 严格实施单次自愈上限（`max_auto_heals = 1`）与失败兜底熔断，彻底消除死循环风险与客户端断开。
 
 use bytes::{Bytes, BytesMut};
 use futures::{Stream, StreamExt};
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::proxy::pipeline::inbound::InboundThinkingPipeline;
-use crate::proxy::upstream::client::UpstreamClient;
 
 /// 思考空回复自愈上下文
 pub struct ThinkingAutoHealContext {
-    pub upstream: Arc<UpstreamClient>,
     pub method: &'static str,
-    pub access_token: String,
     pub original_body: Value,
-    pub query_string: Option<&'static str>,
-    pub extra_headers: HashMap<String, String>,
-    pub account_id: Option<String>,
     pub trace_id: String,
     /// 请求级预算上下文（构造时捕获）
     ///
     /// 续跑发生在 `Body::from_stream` 被 poll 时，此时入口中间件的
-    /// `task_local` 已经失效；必须显式恢复，否则续跑不受全局预算与
-    /// 大 body 重放护栏约束。
+    /// `task_local` 已经失效；必须显式恢复，否则续跑不受全局预算约束。
     pub budget: Option<Arc<crate::proxy::pipeline::budget::RequestContext>>,
 }
 
@@ -199,8 +191,6 @@ pub struct AutoHealFlags {
     pub retried_with_image_omitted: bool,
     /// 已因 400 "Thinking level is unsupported" 把扩展思考档钳制为 HIGH
     pub retried_with_thinking_level_clamped: bool,
-    /// 已因 400 "exceeds the maximum number of tokens" 对当前会话 sessionId 升代重试过一次 (Fixes #4024)
-    pub retried_session_token_limit_bump: bool,
     /// 已因 `/compact` 摘要请求逼近/撞上 1M 上限而做过响应历史裁剪重试 (Fixes #4024)
     pub retried_compaction_trimmed: bool,
 }
@@ -254,7 +244,7 @@ fn demote_response_schema_in_payload(body: &mut Value) -> bool {
 pub struct AutoHealOutcome {
     /// 诊断用短标签（写入日志/阶段时间线）
     pub kind: &'static str,
-    /// 同账号重试前的等待时长
+    /// 重试前的等待时长
     pub delay_ms: u64,
 }
 
@@ -267,10 +257,9 @@ pub struct AutoHealOutcome {
 /// 3. 400 账号不支持扩展思考档（`THINKING_LEVEL_XHIGH`）→ 钳制为 HIGH；
 /// 4. 400 图像解码失败 → 剔除损坏图片并降级为文本占位。
 ///
-/// 共同点：**都是对已转换完成的 Gemini 报文做原地修复，且必须在同账号重试**
-/// （换号只会让同一份坏载荷再失败一次，并浪费轮换预算）。
+/// 共同点：**都是对已转换完成的 Gemini 报文做原地修复，修好后立即重发**。
 ///
-/// 返回 `Some` 表示已在同一账号上完成修复，调用方应 `continue` 重试；
+/// 返回 `Some` 表示已完成修复，调用方应 `continue` 重试；
 /// `None` 表示本次不需要 / 无法自愈，继续走既有错误策略。
 pub fn try_auto_heal(
     classification: &crate::proxy::pipeline::UpstreamClassification,
@@ -282,9 +271,8 @@ pub fn try_auto_heal(
 ) -> Option<AutoHealOutcome> {
     // 0. 上游容量枯竭 (MODEL_CAPACITY_EXHAUSTED / 503)：原地将 medium/low/tiered 升档为 high 算力通道
     let is_capacity_exhausted =
-        crate::proxy::upstream::client::UpstreamClient::is_model_capacity_exhausted(
-            rquest::StatusCode::from_u16(status_code)
-                .unwrap_or(rquest::StatusCode::SERVICE_UNAVAILABLE),
+        crate::proxy::pipeline::UpstreamClassification::is_model_capacity_exhausted(
+            status_code,
             error_text,
         );
 
@@ -293,7 +281,7 @@ pub fn try_auto_heal(
             flags.retried_with_capacity_promoted = true;
             *degraded = Some(body.clone());
             tracing::warn!(
-                "[AutoHeal] Upstream 503 MODEL_CAPACITY_EXHAUSTED: promoted tier to HIGH and retrying on same account"
+                "[AutoHeal] Upstream 503 MODEL_CAPACITY_EXHAUSTED: promoted tier to HIGH and retrying"
             );
             return Some(AutoHealOutcome {
                 kind: "promote_tier_to_high_capacity",
@@ -350,7 +338,7 @@ pub fn try_auto_heal(
         }
         *degraded = Some(body.clone());
         tracing::warn!(
-            "[AutoHeal] upstream 400 tool_choice/thinking conflict: stripped thinkingConfig and retrying on same account"
+            "[AutoHeal] upstream 400 tool_choice/thinking conflict: stripped thinkingConfig and retrying"
         );
         return Some(AutoHealOutcome {
             kind: "strip_thinking_on_tool_choice_conflict",
@@ -368,7 +356,7 @@ pub fn try_auto_heal(
             flags.retried_with_response_schema_demoted = true;
             *degraded = Some(body.clone());
             tracing::warn!(
-                "[AutoHeal] upstream 400 unsupported forced tool_choice: demoted responseSchema to user turn (preserving thinkingConfig) and retrying on same account (Ref #4033)"
+                "[AutoHeal] upstream 400 unsupported forced tool_choice: demoted responseSchema to user turn (preserving thinkingConfig) and retrying (Ref #4033)"
             );
             return Some(AutoHealOutcome {
                 kind: "demote_response_schema_on_forced_tool_choice",
@@ -391,7 +379,7 @@ pub fn try_auto_heal(
         flags.retried_with_thinking_level_clamped = true;
         *degraded = Some(body.clone());
         tracing::warn!(
-            "[AutoHeal] upstream 400 thinking level unsupported: clamped extended thinkingLevel to HIGH and retrying on same account err={}",
+            "[AutoHeal] upstream 400 thinking level unsupported: clamped extended thinkingLevel to HIGH and retrying err={}",
             crate::proxy::upstream::client::strip_internal_markers(error_text)
         );
         return Some(AutoHealOutcome {
@@ -413,7 +401,7 @@ pub fn try_auto_heal(
         flags.retried_with_image_omitted = true;
         *degraded = Some(body.clone());
         tracing::warn!(
-            "[AutoHeal] upstream 400 unable to process image: purged {} image(s) to text placeholders, retrying on same account",
+            "[AutoHeal] upstream 400 unable to process image: purged {} image(s) to text placeholders, retrying",
             purged
         );
         return Some(AutoHealOutcome {
@@ -617,12 +605,7 @@ where
     S: Stream<Item = Result<Bytes, E>> + Send + 'static,
     E: std::fmt::Display + Send + 'static,
 {
-    let upstream = ctx.upstream;
     let method = ctx.method;
-    let access_token = ctx.access_token;
-    let query_string = ctx.query_string;
-    let extra_headers = ctx.extra_headers;
-    let account_id = ctx.account_id;
     let budget_for_call = ctx.budget.clone();
 
     wrap_stream_with_auto_heal_inner(
@@ -631,30 +614,19 @@ where
         ctx.trace_id,
         ctx.budget,
         move |req_body| {
-            let upstream = upstream.clone();
-            let access_token = access_token.clone();
-            let extra_headers = extra_headers.clone();
-            let account_id = account_id.clone();
             let budget = budget_for_call.clone();
             async move {
-                let res = crate::proxy::pipeline::budget::scope_optional(
+                let result = crate::proxy::pipeline::budget::scope_optional(
                     budget,
-                    upstream.call_v1_internal_with_headers(
-                        method,
-                        &access_token,
-                        req_body,
-                        query_string,
-                        extra_headers,
-                        account_id.as_deref(),
-                    ),
+                    crate::proxy::upstream::client::call(method, &req_body),
                 )
                 .await;
-                match res {
-                    Ok(call_success) if call_success.response.status().is_success() => {
-                        Ok(Box::pin(call_success.response.bytes_stream()))
+                match result {
+                    Ok(call) if call.response.status().is_success() => {
+                        Ok(Box::pin(call.response.bytes_stream()))
                     }
-                    Ok(call_fail) => Err(format!("HTTP {}", call_fail.response.status())),
-                    Err(e) => Err(e.to_string()),
+                    Ok(call) => Err(format!("HTTP {}", call.response.status())),
+                    Err(e) => Err(e),
                 }
             }
         },
@@ -2038,10 +2010,6 @@ mod tests {
                         model(),
                         1,
                         session(),
-                        false,
-                        None,
-                        String::new(),
-                        model(),
                     ),
                     crate::proxy::pipeline::StreamLifecycleConfig::new("gemini", "test", session()),
                 ),

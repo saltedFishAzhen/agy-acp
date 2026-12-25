@@ -58,6 +58,7 @@ async fn new_bridge() -> TestCtx {
         agy_path: fake_acp_program(),
         gemini_dir: dir.path().join("gemini"),
         work_dir: work.clone(),
+        proxy: None,
     })
     .await
     .expect("Bridge::start");

@@ -84,7 +84,7 @@ pub(crate) mod prompt_log_tests {
     }
 
     // Tests using ABV_DATA_DIR run serially and restore the previous process setting.
-    // Unified with crate::modules::account::SHARED_TEST_ENV_LOCK to prevent split-brain mutex race.
+    // Unified with crate::modules::data_dir::SHARED_TEST_ENV_LOCK to prevent split-brain mutex race.
     thread_local! {
         static REENTRANCY_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
@@ -99,7 +99,7 @@ pub(crate) mod prompt_log_tests {
             let depth = REENTRANCY_DEPTH.get();
             let guard = if depth == 0 {
                 Some(
-                    crate::modules::account::SHARED_TEST_ENV_LOCK
+                    crate::modules::data_dir::SHARED_TEST_ENV_LOCK
                         .lock()
                         .unwrap_or_else(|e| e.into_inner()),
                 )
@@ -250,7 +250,6 @@ impl ProxyRequestLog {
 pub(crate) struct UpstreamCapture {
     body: Option<String>,
     headers: Option<String>,
-    attempts: Option<Vec<crate::proxy::upstream::client::FallbackAttemptLog>>,
     account_id: Option<String>,
     account_email: Option<String>,
 }
@@ -322,16 +321,6 @@ impl UpstreamRequestBodyHolder {
 
     pub fn take_headers(&self) -> Option<String> {
         self.0.lock().ok().and_then(|mut g| g.headers.take())
-    }
-
-    pub fn set_attempts(&self, attempts: Vec<crate::proxy::upstream::client::FallbackAttemptLog>) {
-        if let Ok(mut lock) = self.0.lock() {
-            lock.attempts = Some(attempts);
-        }
-    }
-
-    pub fn take_attempts(&self) -> Option<Vec<crate::proxy::upstream::client::FallbackAttemptLog>> {
-        self.0.lock().ok().and_then(|mut g| g.attempts.take())
     }
 }
 

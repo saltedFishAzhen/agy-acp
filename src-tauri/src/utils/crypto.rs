@@ -26,7 +26,7 @@ fn get_encryption_key() -> [u8; 32] {
 
 #[cfg(target_os = "android")]
 fn get_android_device_id() -> String {
-    if let Ok(dir) = crate::modules::account::get_data_dir() {
+    if let Ok(dir) = crate::modules::data_dir::get_data_dir() {
         let id_file = dir.join("device_id");
         if let Ok(content) = std::fs::read_to_string(&id_file) {
             let trimmed = content.trim();

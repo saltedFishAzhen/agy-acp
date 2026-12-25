@@ -105,7 +105,7 @@ jobs:
           foreach ($f in $nsisExes) {
             Write-Host " - $($f.FullName)"
             Copy-Item -Path $f.FullName -Destination "dist-artifacts/"
-            Copy-Item -Path $f.FullName -Destination "dist-artifacts/Antigravity-Manager-Setup.exe"
+            Copy-Item -Path $f.FullName -Destination "dist-artifacts/Agy-ACP-Setup.exe"
           }
           $files = Get-ChildItem -Path "dist-artifacts"
           Write-Host "Staged dist-artifacts:"
@@ -114,7 +114,7 @@ jobs:
       - name: Upload Windows Executable Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Antigravity-Manager-Windows-Installer
+          name: Agy-ACP-Windows-Installer
           path: dist-artifacts/*
           retention-days: 30
 
@@ -124,7 +124,7 @@ jobs:
         with:
           allowUpdates: true
           tag: ${{ steps.version_info.outputs.tag_name }}
-          name: "Antigravity Tools ${{ steps.version_info.outputs.tag_name }}"
+          name: "Agy ACP ${{ steps.version_info.outputs.tag_name }}"
           body: |
             ## Automated Build (${{ steps.version_info.outputs.tag_name }})
             
@@ -137,7 +137,7 @@ jobs:
             - **Earliest Deadline First (EDF) Weekly Quota Reset Scheduling** (PR #3645 / Fixes #549, Ref #900)
             
             ### Download Windows Installer:
-            Download `Antigravity-Manager-Setup.exe` below and run to install or update directly!
+            Download `Agy-ACP-Setup.exe` below and run to install or update directly!
           token: ${{ secrets.GITHUB_TOKEN }}
           artifacts: "dist-artifacts/*"
           artifactErrorsFailBuild: false

@@ -88,6 +88,35 @@ pub fn output_with_timeout(cmd: &mut StdCommand, timeout: Duration) -> std::io::
     })
 }
 
+/// Clean AppImage-specific environment variables before spawning external processes on Linux
+#[cfg(target_os = "linux")]
+pub fn clean_appimage_env(cmd: &mut StdCommand) {
+    let appimage_vars = [
+        "APPIMAGE",
+        "APPDIR",
+        "ARGV0",
+        "OWD",
+        "LD_LIBRARY_PATH",
+        "LD_PRELOAD",
+        "GTK_PATH",
+        "GIO_EXTRA_MODULES",
+        "GI_TYPELIB_PATH",
+        "QT_PLUGIN_PATH",
+        "QT_QPA_PLATFORM_PLUGIN_PATH",
+    ];
+    for var in &appimage_vars {
+        cmd.env_remove(var);
+    }
+
+    if let Ok(xdg_data_dirs) = std::env::var("XDG_DATA_DIRS") {
+        let filtered_dirs: Vec<&str> = xdg_data_dirs
+            .split(':')
+            .filter(|dir| !dir.starts_with("/tmp/.mount_"))
+            .collect();
+        cmd.env("XDG_DATA_DIRS", filtered_dirs.join(":"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

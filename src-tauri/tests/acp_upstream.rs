@@ -1,7 +1,6 @@
-//! ACP 上游端到端回归：启动真实的 `antigravity-server`，由本测试程序自己扮演 `agy`。
+//! ACP 上游端到端回归：启动真实的 `agy-acp-server`，由本测试程序自己扮演 `agy`。
 //!
-//! 覆盖环境变量开关、启动顺序、鉴权、选号、模型路由和四种协议；
-//! 数据目录里没有任何账号，请求若误走 OAuth 账号池必然失败。
+//! 覆盖启动顺序、鉴权、模型路由、提示词改写规则和四种协议。
 
 #[path = "../crates/acp-bridge/examples/fake_acp.rs"]
 mod fake_acp;
@@ -61,10 +60,9 @@ impl Gateway {
             .and_then(|l| l.local_addr())
             .unwrap()
             .port();
-        let process = tokio::process::Command::new(env!("CARGO_BIN_EXE_antigravity-server"))
+        let process = tokio::process::Command::new(env!("CARGO_BIN_EXE_agy-acp-server"))
             .args(["--port", &port.to_string(), "--host", "127.0.0.1"])
             .env("ABV_DATA_DIR", data.path())
-            .env("ABV_ACP_ENABLED", "1")
             .env("ABV_AGY_PATH", agy)
             .env("ABV_API_KEY", KEY)
             .env("ABV_AUTH_MODE", "all_except_health")
@@ -138,7 +136,6 @@ async fn serves_every_protocol() {
     let gateway = Gateway::start(&std::env::current_exe().unwrap(), None).await;
 
     let status = parse(gateway.get("/api/proxy/acp/status").await);
-    assert_eq!(status["enabled"], true);
     assert_eq!(status["logged_in"], true);
     assert_eq!(status["agy_version"], "1.6.4");
 
@@ -200,7 +197,7 @@ async fn serves_every_protocol() {
     );
     assert!(count["totalTokens"].as_u64().unwrap() > 0, "{count}");
 
-    let warmup = |model: &str| json!({"email": "", "model": model});
+    let warmup = |model: &str| json!({"model": model});
     let ok = parse(gateway.post("/internal/warmup", warmup(MODEL)).await);
     assert_eq!(ok["success"], true, "{ok}");
     let missing = gateway
@@ -331,7 +328,7 @@ async fn client_tools_round_trip(gateway: &Gateway) {
     assert_contains(&second, "TOOLS_DONE[sunny, 21C]");
 }
 
-/// 登录失效或 agy 缺失时必须把原因告诉客户端，不得改走账号池。
+/// 登录失效或 agy 缺失时必须把原因告诉客户端。
 async fn reports_failures_explicitly() {
     let ask =
         json!({"model": MODEL, "max_tokens": 16, "messages": [{"role": "user", "content": "hi"}]});

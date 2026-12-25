@@ -1,10 +1,10 @@
-# Antigravity Tools 🚀
-> Antigravity 账号管理桌面应用与本地 AI API 网关。
+# Agy ACP 🚀
+> 基于官方 `agy acp` 的本地 AI API 网关桌面应用。
 
 <div align="center">
-  <img src="public/icon.png" width="100" height="100" alt="Antigravity Tools Logo">
-  <h3>Antigravity Tools</h3>
-  <p>集中管理账号、路由请求，并通过本地网关连接 AI 客户端。</p>
+  <img src="public/icon.png" width="100" height="100" alt="Agy ACP Logo">
+  <h3>Agy ACP</h3>
+  <p>连接官方 Antigravity CLI（ACP），通过统一本地网关服务各类 AI 客户端。</p>
 
   <p>
     <a href="https://github.com/saltedFishAzhen/agy-acp/releases">
@@ -35,9 +35,9 @@
 
 ---
 
-Antigravity Tools 是一款桌面应用，用于管理 Antigravity 账号；它也提供本地 AI 网关，让 AI 客户端通过同一账号池发起请求。账号状态、配额路由、协议兼容和请求监控都可以在一个界面中管理。你可以在桌面使用，也可以把网关部署到服务器。
+Agy ACP 是一款基于官方 Antigravity CLI（`agy acp`）的本地 AI 网关与桌面管理应用。网关通过 ACP 协议驱动已登录的官方 `agy` 子进程，让各类 AI 客户端通过标准 API 使用你的 Antigravity 账号能力。上游连接状态、模型目录、协议兼容、访问控制和请求监控都可以在一个界面中管理；你可以桌面使用，也可以把网关部署到服务器。
 
-网关接收兼容的 OpenAI、Anthropic、Gemini 和智能体客户端请求，将支持的请求转换为 Antigravity/Gemini 上游格式，并通过共享的路由与安全处理流程发送。
+网关接收兼容的 OpenAI、Anthropic、Gemini 和智能体客户端请求，在协议入口完成参数归一化与载荷转换，经由共享请求流水线（模型映射、思考档位处理、提示词处理与安全清洗）后交由 `agy acp` 执行。
 
 > 本项目基于 [lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager)（作者 Ctrler 及[贡献者](CHANGELOG.md)）修改，新增了通过官方 `agy acp` 调用的 [ACP 上游模式](docs/acp_upstream.md)，沿用 [CC BY-NC-SA 4.0](LICENSE) 许可。
 
@@ -47,11 +47,11 @@ Antigravity Tools 是一款桌面应用，用于管理 Antigravity 账号；它�
 
 | 模块 | 能做什么 |
 | :--- | :--- |
-| **账号管理** | 通过 OAuth 添加账号或导入账号数据，查看配额与状态，整理账号池，并切换客户端使用的账号。 |
+| **ACP 上游** | 直接驱动官方 `agy acp` 子进程，展示登录状态、agy 版本与可用模型目录，并提供一键复制的登录命令。 |
 | **API 网关** | 为兼容的客户端提供 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 和 Gemini API 路由。 |
-| **请求路由** | 映射客户端模型名称、筛选可用账号，并配置账号优先级与代理池行为。 |
-| **运行监控** | 查看请求日志与用量统计、检查网关状态，并配置访问控制。 |
-| **部署方式** | 使用桌面应用，或在 Docker、无界面 Linux/Windows 环境及 Android Termux 中运行网关。 |
+| **模型与请求处理** | 自定义模型映射与通配符规则、思考预算/档位转换、多模态支持、提示词处理与全局系统提示词。 |
+| **运行监控** | 查看请求日志、Token 用量统计与趋势、检查上游与网关健康状态，并配置用户 Token 与访问控制。 |
+| **部署方式** | 使用桌面应用，或在 Docker、无界面 Linux/Windows 环境中运行网关。 |
 
 网关在协议入口处进行适配，并由共享请求流水线负责路由、提示词处理和上游请求。支持情况会因端点与功能而异，请参考 [API 参考](docs/API_REFERENCE.md) 和下方接入示例。
 
@@ -59,11 +59,7 @@ Antigravity Tools 是一款桌面应用，用于管理 Antigravity 账号；它�
 
 ### 仪表盘
 
-![Antigravity Tools 仪表盘：账号状态与配额概览](docs/images/readme/dashboard-zh.jpg)
-
-### 账号管理
-
-![Antigravity Tools 账号管理页：当前为空账号池](docs/images/readme/accounts-zh.jpg)
+![Agy ACP 仪表盘：上游状态与网关概览](docs/images/readme/dashboard-zh.jpg)
 
 
 ### 💡 使用案例 (Usage Examples)
@@ -71,7 +67,7 @@ Antigravity Tools 是一款桌面应用，用于管理 Antigravity 账号；它�
 | | |
 | :---: | :---: |
 | ![Claude Code 联网搜索 - 结构化来源与引文显示](docs/images/usage/claude-code-search.png) <br> Claude Code 联网搜索 | ![Cherry Studio 深度集成 - 原生回显搜索引文与来源链接](docs/images/usage/cherry-studio-citations.png) <br> Cherry Studio 深度集成 |
-| ![Imagen 3 高级绘图 - 完美还原 Prompt 意境与细节](docs/images/usage/image-gen-nebula.png) <br> Imagen 3 高级绘图 | ![Kilo Code 接入 - 多账号极速轮换与模型穿透](docs/images/usage/kilo-code-integration.png) <br> Kilo Code 接入 |
+| ![Imagen 3 高级绘图 - 完美还原 Prompt 意境与细节](docs/images/usage/image-gen-nebula.png) <br> Imagen 3 高级绘图 | ![Kilo Code 接入 - 模型穿透与协议适配](docs/images/usage/kilo-code-integration.png) <br> Kilo Code 接入 |
 
 ## 技术架构
 
@@ -79,8 +75,8 @@ Antigravity Tools 是一款桌面应用，用于管理 Antigravity 账号；它�
 graph TD
     Client([AI 客户端]) --> Adapters[OpenAI Responses / Chat、Anthropic、Gemini 适配器]
     Adapters --> Pipeline[共享请求流水线]
-    Pipeline --> Routing[模型与账号路由]
-    Routing --> Upstream[Antigravity / Gemini 上游]
+    Pipeline --> Routing[模型映射与请求路由]
+    Routing --> Upstream[官方 agy acp 上游]
     Upstream --> Pipeline
     Pipeline --> Adapters
     Adapters --> Client
@@ -116,7 +112,7 @@ irm https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/install.ps1 |
 brew tap saltedfishazhen/agy-acp https://github.com/saltedFishAzhen/agy-acp
 
 # 2. 安装应用
-brew install --cask antigravity-tools
+brew install --cask agy-acp
 ```
 
 #### Arch Linux
@@ -130,7 +126,7 @@ curl -sSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/deploy/
 **方式 2：通过 Homebrew** (如果您已安装 [Linuxbrew](https://sh.brew.sh/))
 ```bash
 brew tap saltedfishazhen/agy-acp https://github.com/saltedFishAzhen/agy-acp
-brew install --cask antigravity-tools
+brew install --cask agy-acp
 ```
 
 #### 其他 Linux 发行版
@@ -150,33 +146,52 @@ brew install --cask antigravity-tools
 - **WEB_PASSWORD**: 可选。用于管理后台登录。若不设置则默认使用 API_KEY。
 
 ```bash
-docker run -d --name antigravity-manager \
+docker run -d --name agy-acp \
   -p 8045:8045 \
   -e API_KEY=sk-your-api-key \
   -e WEB_PASSWORD=your-login-password \
   -e ABV_MAX_BODY_SIZE=104857600 \
-  -v ~/.antigravity_tools:/root/.antigravity_tools \
+  -v ~/.agy_acp:/root/.agy_acp \
   ghcr.io/saltedfishazhen/agy-acp:latest
 
-# 忘记密钥？执行 docker logs antigravity-manager 或 grep -E '"api_key"|"admin_password"' ~/.antigravity_tools/gui_config.json
+# 忘记密钥？执行 docker logs agy-acp 或 grep -E '"api_key"|"admin_password"' ~/.agy_acp/gui_config.json
+```
+
+镜像已内置官方 `agy` CLI。网关的唯一上游是 `agy acp`，首次启动后需要先在容器内完成一次 Google 登录，再开始调用 API：
+
+```bash
+# 1. 启动容器（同上 docker run -d ...）
+# 2. 在容器内执行登录命令（--gemini-dir 使用默认持久化路径）
+docker exec -it agy-acp   agy acp --login --gemini-dir /root/.agy_acp/acp/gemini
+
+# 按终端提示在本机浏览器完成授权，把授权码（或落地页完整 URL）粘回终端后重启容器：
+docker restart agy-acp
+```
+
+也可以使用仓库的 ACP 专用 Compose 配置（先登录再启动，详见 [ACP 上游文档](docs/acp_upstream.md) 与 [Docker 部署手册](docker/README.md)）：
+
+```bash
+docker compose -f docker/docker-compose.acp.yml run --rm --entrypoint agy \
+  agy-acp acp --login --gemini-dir /root/.agy_acp/acp/gemini
+docker compose -f docker/docker-compose.acp.yml up -d
 ```
 
 ### 选项 D: Android Termux 原生无容器部署 (ARM64 纯后端)
 针对 Android 用户与轻量部署场景（例如搭配 SillyTavern / Lumiverse 作为本地 API 代理），我们提供了原生的 `aarch64-linux-android` (Bionic libc) 无界面构建，无需安装 Debian PRoot 或 Docker：
 
 ```bash
-# 一键安装至 Termux ($PREFIX/bin/antigravity-server)
+# 一键安装至 Termux ($PREFIX/bin/agy-acp-server)
 curl -sSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-termux.sh | bash
 
 # 运行方式 1: 标准启动（支持手机浏览器访问 Web UI 进行可视化管理）
-antigravity-server
+agy-acp-server
 
 # 运行方式 2: 纯代理极简模式（完全关闭 Web 界面以极致省电 / 防局域网扫描）
-antigravity-server --no-web
+agy-acp-server --no-web
 ```
 
 ### 选项 E: Linux / Windows 服务器原生 Headless 部署
-针对专用服务器，每个版本都会发布独立的 Headless 安装包，内含对应平台的原生 `antigravity-server` 二进制与 Web UI 资源（`dist/`）。一键安装脚本仅下载并解压，不会安装桌面 GUI：
+针对专用服务器，每个版本都会发布独立的 Headless 安装包，内含对应平台的原生 `agy-acp-server` 二进制与 Web UI 资源（`dist/`）。一键安装脚本仅下载并解压，不会安装桌面 GUI：
 
 ```bash
 # Linux（自动识别 x86_64 / aarch64）
@@ -194,7 +209,7 @@ irm https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/insta
 
 | 变量 | 说明 | 默认值 |
 |---|---|---|
-| `INSTALL_DIR` | **安装目录**，`antigravity-server` 与 `dist/` 放置于此 | `$HOME/.local/antigravity-server` |
+| `INSTALL_DIR` | **安装目录**，`agy-acp-server` 与 `dist/` 放置于此 | `$HOME/.local/agy-acp-server` |
 | `VERSION` | 要安装的版本（如 `5.0.4`，带不带 `v` 均可） | 最新 release |
 | `DRY_RUN` | 设为 `1` 时只打印操作、不实际执行 | `0` |
 | `REPO` | 源仓库（fork 时可覆盖） | `saltedFishAzhen/agy-acp` |
@@ -207,14 +222,14 @@ irm https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/insta
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-headless.sh \
-  | INSTALL_DIR=/opt/antigravity-server VERSION=5.0.4 bash
+  | INSTALL_DIR=/opt/agy-acp-server VERSION=5.0.4 bash
 ```
 
 **Windows（`install-headless.ps1`）**——以 PowerShell 参数传入：
 
 | 参数 | 说明 | 默认值 |
 |---|---|---|
-| `-InstallDir` | **安装目录**，`antigravity-server.exe` 与 `dist\` 放置于此 | `$env:LOCALAPPDATA\AntigravityServer` |
+| `-InstallDir` | **安装目录**，`agy-acp-server.exe` 与 `dist\` 放置于此 | `$env:LOCALAPPDATA\AgyAcpServer` |
 | `-Version` | 要安装的版本（如 `5.0.4`） | 最新 release |
 | `-DryRun` | 只打印操作、不实际执行 | 关 |
 | `-Repo` | 源仓库（fork 时可覆盖） | `saltedFishAzhen/agy-acp` |
@@ -224,14 +239,14 @@ curl -fsSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/script
 `irm ... | iex` 管道形式无法传参。若需指定版本或安装路径，请以 scriptblock 方式调用：
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-headless.ps1))) -InstallDir "$env:LOCALAPPDATA\AntigravityServer" -Version 5.0.4
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-headless.ps1))) -InstallDir "$env:LOCALAPPDATA\AgyAcpServer" -Version 5.0.4
 ```
 
 两个安装脚本都会把二进制与 `dist/` 同级放在安装目录下，布局如下：
 
 ```
 <INSTALL_DIR>/
-  antigravity-server(.exe)
+  agy-acp-server(.exe)
   dist/
   VERSION
 ```
@@ -239,13 +254,20 @@ curl -fsSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/script
 启动服务（headless 默认绑定 `0.0.0.0:8045`，生产环境请设置 `ABV_API_KEY`，仅本机访问可加 `ABV_BIND_LOCAL_ONLY=1`）：
 
 ```bash
-ABV_API_KEY='your-key' ./antigravity-server -p 8045
+# 前置条件：本机已安装官方 agy CLI（curl -fsSL https://antigravity.google/cli/install.sh | bash）
+# 1. 登录 agy（凭据保存在默认的 ~/.gemini，或指定独立目录）
+agy acp --login
+# 若使用独立目录，请确保登录与运行网关时 --gemini-dir / ABV_ACP_GEMINI_DIR 完全一致：
+# agy acp --login --gemini-dir "$HOME/.gemini"
+
+# 2. 启动网关（默认从 PATH 查找 agy，可用 ABV_AGY_PATH 指定绝对路径）
+ABV_API_KEY='your-key' ./agy-acp-server -p 8045
 ```
 
 > [!NOTE]
 > headless 二进制链接了 GTK/WebKit，Debian/Ubuntu 需先安装运行库：
 > `sudo apt-get install -y libgtk-3-0 libwebkit2gtk-4.1-0 libjavascriptcoregtk-4.1-0 libsoup-3.0-0 libgdk-pixbuf-2.0-0`
-> （用 `ldd antigravity-server | grep 'not found'` 校验，应无输出）。
+> （用 `ldd agy-acp-server | grep 'not found'` 校验，应无输出）。
 
 > [!NOTE]
 > 安装脚本仅下载与解压文件，**不会**注册任何系统服务。进程管理请使用 systemd / NSSM / 任务计划程序。
@@ -265,7 +287,7 @@ ABV_API_KEY='your-key' ./antigravity-server -p 8045
 如果您是从 v4.0.1 及更早版本升级，系统默认未设置 `WEB_PASSWORD`。您可以通过以下任一方式设置：
 1.  **Web UI 界面 (推荐)**：使用原有 `API_KEY` 登录后，在 **API 反代设置** 页面手动设置并保存。新密码将持久化存储在 `gui_config.json` 中。
 2.  **环境变量 (Docker)**：在启动容器时增加 `-e WEB_PASSWORD=您的新密码`。**注意：环境变量具有最高优先级，将覆盖 UI 中的任何修改。**
-3.  **配置文件 (持久化)**：直接修改 `~/.antigravity_tools/gui_config.json`，在 `proxy` 对象中修改或添加 `"admin_password": "您的新密码"` 字段。
+3.  **配置文件 (持久化)**：直接修改 `~/.agy_acp/gui_config.json`，在 `proxy` 对象中修改或添加 `"admin_password": "您的新密码"` 字段。
     - *注：`WEB_PASSWORD` 是环境变量名，`admin_password` 是配置文件中的 JSON 键名。*
 
 > [!TIP]
@@ -284,7 +306,7 @@ docker compose up -d
 > **访问地址**: `http://localhost:8045` (管理后台) | `http://localhost:8045/v1` (API Base)
 > **系统要求**:
 > - **内存**: 建议 **1GB** (最小 256MB)。
-> - **持久化**: 需挂载 `/root/.antigravity_tools` 以保存数据。
+> - **持久化**: 需挂载 `/root/.agy_acp` 以保存配置与 agy 登录凭据。如果只存在旧目录 `~/.antigravity_tools`，程序会继续使用它，旧的挂载方式仍然有效。
 > - **架构**: 支持 x86_64 和 ARM64。
 > **详情见**: [Docker 部署指南 (docker)](./docker/README.md)
 
@@ -297,16 +319,16 @@ docker compose up -d
 1.  **命令行修复** (推荐):
     打开终端，执行以下命令：
     ```bash
-    sudo xattr -rd com.apple.quarantine "/Applications/Antigravity Tools.app"
+    sudo xattr -rd com.apple.quarantine "/Applications/Agy ACP.app"
     ```
 2.  **Homebrew 安装优势**:
-    现在通过 Homebrew (`brew install --cask antigravity-tools`) 安装时，系统会在安装末尾自动执行清理属性的操作，**真正实现开箱即用**。
+    现在通过 Homebrew (`brew install --cask agy-acp`) 安装时，系统会在安装末尾自动执行清理属性的操作，**真正实现开箱即用**。
 
 #### Linux 窗口全黑 / 透明框？
 在 niri、Hyprland、Sway 等合成器上，旧版本会因为会话里总有 `DISPLAY` 而强制走 X11，WebKit 主界面可能全黑。请更新到包含该修复的版本；或临时：
 
 ```bash
-env WEBKIT_DISABLE_DMABUF_RENDERER=1 ANTIGRAVITY_FORCE_WAYLAND=1 antigravity-tools
+env WEBKIT_DISABLE_DMABUF_RENDERER=1 ANTIGRAVITY_FORCE_WAYLAND=1 agy-acp
 ```
 
 - `ANTIGRAVITY_FORCE_WAYLAND=1`: 保持原生 Wayland（不强制切 X11）
@@ -317,44 +339,24 @@ env WEBKIT_DISABLE_DMABUF_RENDERER=1 ANTIGRAVITY_FORCE_WAYLAND=1 antigravity-too
 
 ## 快速接入示例
 
-### 🔐 OAuth 授权流程（添加账号）
-1. 打开“Accounts / 账号” → “添加账号” → “OAuth”。
-2. 弹窗会在点击按钮前预生成授权链接；点击链接即可复制到系统剪贴板，然后用你希望的浏览器打开并完成授权。
-3. 授权完成后浏览器会打开本地回调页并显示“✅ 授权成功!”。
-4. 应用会自动继续完成授权并保存账号；如未自动完成，可点击“我已授权，继续”手动完成。
-
-> 提示：授权链接包含一次性回调端口，请始终使用弹窗里生成的最新链接；如果授权时应用未运行或弹窗已关闭，浏览器可能会提示 `localhost refused connection`。
-
-### 🌐 代理池：一个账号一个静态 IP
-
-多个账号共用同一个出口 IP，或从机房 IP 登录，更容易被关联和风控。Antigravity Tools 可以在 **设置 → 代理设置 → 代理池** 中为每个账号绑定独立代理。
-
-1. **为每个账号准备一个代理。** 推荐合作伙伴：[ProxyLane](https://proxylane.dev/go/ag-docs-zh)（优惠码 `ANTIGRAVITY20`，8 折）。
-   - **静态住宅（ISP）IP**：租期内始终是同一个住宅 IP，适合长期养号。一个账号一个 IP，每月 $4.90 起，不限流量。
-   - **动态住宅**：按 GB 计费；为每个账号使用独立的粘性会话（最长 72 小时，会话到期或 IP 掉线后换来的新 IP 仍在同一城市）。
-2. **导入。** 点击 **导入**，每行粘贴一个代理。支持的格式：
-
-   ```text
-   socks5://user:pass@203.0.113.10:1080
-   http://user:pass@203.0.113.11:8080
-   https://user:pass@203.0.113.13:8443
-   203.0.113.12:8080:user:pass
+### 🔐 上游登录（`agy acp --login`）
+网关通过官方 `agy acp` 子进程调用 Antigravity，上游登录完全由 agy CLI 自身完成：
+1. 安装官方 agy CLI（Linux/macOS：`curl -fsSL https://antigravity.google/cli/install.sh | bash`；Windows PowerShell：`irm https://antigravity.google/cli/install.ps1 | iex`）。
+2. 在与网关相同的环境中执行登录命令（若配置了 `ABV_ACP_GEMINI_DIR` 或独立配置目录，`--gemini-dir` 必须保持一致）：
+   ```bash
+   agy acp --login
+   # 指定独立目录示例：
+   # agy acp --login --gemini-dir "/path/to/acp/gemini"
    ```
+3. 打开终端打印的 Google 授权链接完成授权，把授权码（或落地页完整 URL）粘回终端回车，命令自动退出。
+4. 重启反代服务（Docker 部署可重启容器），在管理界面的 ACP 上游状态卡片确认状态为“运行中”且已登录。
 
-   带协议的 `http://`、`https://`、`socks5://` 和 `socks5h://` 地址会保留原协议；无协议的条目使用导入窗口所选类型（默认 HTTP）。自签 TLS 证书可在代理编辑窗口启用 **跳过 TLS 证书校验**；这也会关闭该代理所访问目标网站的证书校验。动态住宅为每个账号单独开一个会话，例如：
-
-   ```text
-   http://USER_c_US_city_Chicago_s_acc01_ttl_72h:PASS@us.gw.proxylane.dev:10000
-   http://USER_c_US_city_Chicago_s_acc02_ttl_72h:PASS@us.gw.proxylane.dev:10000
-   ```
-
-3. **一个 IP 只给一个账号。** 编辑每个代理，把 **最大账号数** 设为 `1`，然后打开 **绑定**（🔗），把每个账号绑定到对应代理。绑定关系保存在 `proxy_pool.account_bindings` 中，重启后依然有效。
-4. **启用并检测。** 打开代理池开关，点击 **全量检测**，可用的代理会显示延迟。
+> 提示：无头 Linux 或容器环境建议设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 强制使用文件凭据，避免密钥环（D-Bus）缺失导致凭据无法持久化。详见 [ACP 上游文档](docs/acp_upstream.md)。
 
 ### 如何接入 JeikCode? (推荐)
 [JeikCode](https://github.com/jeikl/JeikCode) 是由本项目核心维护者深度打造的现代终端 AI Coding Agent 工具，原生深度兼容本网关，实现 **95%+ 的超高 KV-Cache 缓存命中率**与深度思维链支持。
 1. **界面一键同步（最推荐）**：
-   - 打开 Antigravity-Manager 并开启 **API 反代** 服务。
+   - 打开 Agy ACP 并开启 **API 反代** 服务。
    - 切换至 **`>_ Agent工具一键配置`** 标签页。
    - 在首个 **JeikCode** 卡片选择默认模型（如 `gemini-3.8-flash-high`），点击 **`🔄 立即同步配置`**。
    - 终端直接运行 `jeikcode` 即可运行 TUI，**强烈推荐在终端输入 `/webui` 即可打开精美的网页端，开箱即用，享受更棒的可视化编程体验！**
@@ -364,7 +366,7 @@ export ANTHROPIC_BASE_URL="http://127.0.0.1:8045"
 export ANTHROPIC_API_KEY="sk-antigravity"
 jeikcode --model claude-sonnet-4-6
 ```
-> 更多高级配置与排查指南参见：[JeikCode 接入 Antigravity-Manager 指南](./docs/jeikcode_integration.md)
+> 更多高级配置与排查指南参见：[JeikCode 接入 Agy ACP 指南](./docs/jeikcode_integration.md)
 
 ### 如何接入 Claude Code CLI?
 > **客户端推荐版本说明**：
@@ -381,39 +383,17 @@ export ANTHROPIC_BASE_URL="http://127.0.0.1:8045"
 claude
 ```
 
-### 终端原生切号工具 (`at` / `antigravity-tools`) 使用说明
-Antigravity 内置原生轻量级 CLI 切号套件，专为终端开发者打造，支持秒级轮换系统 Keychain 账号，并可在切换后自动接续 `agy` 交互式会话：
-
-```bash
-# 1. 查看所有账号列表、当前激活指示符 (👉) 与状态
-at list
-
-# 2. 查看当前在 agy CLI (Keychain)、IDE 分别生效的账号邮箱
-at current
-
-# 3. 切换账号 (支持序号、邮箱完整或前缀、账号别名)
-at switch 2                      # 切到序号 #2 的账号
-at switch work@gmail.com         # 按邮箱切号
-at switch work                   # 按邮箱前缀模糊切号
-at switch "工作号"               # 按账号别名切号
-at switch                        # 无参自动环形轮换 (Round-Robin) 至下一可用账号
-
-# 4. 切号并自动接续 agy 会话 (恢复上一次问答上下文)
-at switch 2 -c                   # -c 等价于 --continue
-```
-
 ### 如何接入 OpenCode?
 1.  进入 **API 反代**页面 → **外部 Providers** → 点击 **OpenCode Sync** 卡片。
 2.  点击 **Sync** 按钮，将自动生成 `~/.config/opencode/opencode.json` 配置文件：
-    - 创建独立 provider `antigravity-manager`（不覆盖 google/anthropic 原生配置）
-    - 可选：勾选 **Sync accounts** 导出 `antigravity-accounts.json`（plugin-compatible v3 格式），供 OpenCode 插件直接导入
-3.  点击 **Clear Config** 可一键清除 Manager 配置并清理 legacy 残留；点击 **Restore** 可从备份恢复。
+    - 创建独立 provider `agy-acp`（不覆盖 google/anthropic 原生配置）
+3.  点击 **Clear Config** 可一键清除 Manager 配置；点击 **Restore** 可从备份恢复。
 4.  Windows 用户路径为 `C:\Users\<用户名>\.config\opencode\`（与 `~/.config/opencode` 规则一致）。
 
 **快速验证命令：**
 ```bash
-# 测试 antigravity-manager provider（支持 --variant）
-opencode run "test" --model antigravity-manager/claude-sonnet-4-5-thinking --variant high
+# 测试 agy-acp provider（支持 --variant）
+opencode run "test" --model agy-acp/claude-sonnet-4-5-thinking --variant high
 
 # 若已安装 opencode-antigravity-auth 插件，验证 google provider 仍可独立工作
 opencode run "test" --model google/antigravity-claude-sonnet-4-5-thinking --variant max
@@ -635,7 +615,7 @@ response = client.chat.completions.create(
 </details>
 
 *   **版权许可**: 基于 **CC BY-NC-SA 4.0** 许可，**严禁任何形式的商业行为**。
-*   **安全声明**: 本应用所有账号数据加密存储于本地 SQLite 数据库，除非开启同步功能，否则数据绝不离开您的设备。
+*   **安全声明**: 登录凭据由官方 `agy` CLI 生成并保存在本地数据目录（`~/.agy_acp/acp/gemini`），请求由该 CLI 发送给 Google。
 
 ---
 

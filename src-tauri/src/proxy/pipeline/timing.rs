@@ -38,20 +38,15 @@ pub struct TimingHeaders {
     pub ttft_ms: f64,
     /// 响应头到达耗时；与 TTFT 分开表达，不互相冒充。
     pub headers_ms: f64,
-    pub ttft_overhead_ms: f64,
-    pub ttft_attempts: String,
 }
 
 impl TimingHeaders {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         clean_ms: f64,
         norm_ms: f64,
         thinking_ms: f64,
         ttft_ms: f64,
         headers_ms: f64,
-        ttft_overhead_ms: f64,
-        ttft_attempts: &str,
     ) -> Self {
         Self {
             clean_ms,
@@ -59,41 +54,19 @@ impl TimingHeaders {
             thinking_ms,
             ttft_ms,
             headers_ms,
-            ttft_overhead_ms,
-            ttft_attempts: ttft_attempts.to_string(),
         }
     }
 }
 
 pub trait TimingBuilderExt {
-    /// 写入完整的 7 个 X-Timing 头（成功响应）。
+    /// 写入 5 个 X-Timing 头。
     fn timing(self, headers: &TimingHeaders) -> Self;
-    /// 写入 5 个核心头 + overhead（早期错误响应）。
-    fn timing_overhead(self, headers: &TimingHeaders) -> Self;
-    /// 写入核心 5 个 X-Timing 头（错误/降级响应，不伪造 overhead/attempts）。
-    fn timing_core(self, headers: &TimingHeaders) -> Self;
     /// 附带挂载流式 TTFT 捕获器到 response extensions
     fn timing_stream(self, headers: &TimingHeaders, capture: StreamTtftCapture) -> Self;
 }
 
 impl TimingBuilderExt for Builder {
     fn timing(self, h: &TimingHeaders) -> Self {
-        self.timing_core(h)
-            .header(
-                "X-Timing-Ttft-Overhead-Ms",
-                format!("{:.3}", h.ttft_overhead_ms),
-            )
-            .header("X-Timing-Ttft-Attempts", h.ttft_attempts.as_str())
-    }
-
-    fn timing_overhead(self, h: &TimingHeaders) -> Self {
-        self.timing_core(h).header(
-            "X-Timing-Ttft-Overhead-Ms",
-            format!("{:.3}", h.ttft_overhead_ms),
-        )
-    }
-
-    fn timing_core(self, h: &TimingHeaders) -> Self {
         self.header("X-Timing-Clean-Ms", format!("{:.3}", h.clean_ms))
             .header("X-Timing-Norm-Ms", format!("{:.3}", h.norm_ms))
             .header("X-Timing-Thinking-Ms", format!("{:.3}", h.thinking_ms))

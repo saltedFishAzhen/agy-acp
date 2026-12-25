@@ -97,6 +97,7 @@ async fn run() -> i32 {
         agy_path,
         gemini_dir,
         work_dir,
+        proxy: std::env::var("HTTPS_PROXY").ok(),
     };
     let mut ok = true;
     if mode == "all" || mode == "images" {

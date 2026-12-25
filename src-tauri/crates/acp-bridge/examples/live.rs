@@ -56,6 +56,7 @@ async fn main() {
         agy_path: "agy".into(),
         gemini_dir: args.next().expect("gemini-dir").into(),
         work_dir: args.next().expect("work-dir").into(),
+        proxy: std::env::var("HTTPS_PROXY").ok(),
     })
     .await
     .unwrap();

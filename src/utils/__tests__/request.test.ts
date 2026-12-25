@@ -83,12 +83,23 @@ async function runTests() {
   });
 
   await test('keeps path and query parameters for other DELETE commands', async () => {
-    await request('delete_account', { accountId: 'a/b', flag: 'test' });
+    await request('delete_user_token', { id: 'tok/a', flag: 'test' });
     assertDeepEqual(captured.pop(), {
-      url: '/api/accounts/a%2Fb?flag=test',
+      url: '/api/user-tokens/tok%2Fa?flag=test',
       method: 'DELETE',
       body: undefined,
     }, 'other DELETE commands keep path and query parameters');
+  });
+
+  await test('rejects unmapped commands in Web mode', async () => {
+    let rejected = false;
+    try {
+      await request('unmapped_command_for_test');
+    } catch {
+      rejected = true;
+    }
+    assertEqual(rejected, true, 'unmapped command must not succeed');
+    assertEqual(captured.length, 0, 'unmapped command makes no HTTP requests');
   });
 
   await test('preserves query params matching URL substrings and substitutes path keys', async () => {
@@ -112,7 +123,6 @@ async function runTests() {
     mockJsonResponse = { ok: true };
     await request('get_token_stats_minute', { minutes: 60, stepMinutes: 5 });
     await request('get_token_stats_model_trend_minute', { minutes: 60 });
-    await request('get_token_stats_account_trend_minute', { minutes: 120 });
 
     mockJsonResponse = 2;
     const count = await request<number>('execute_droid_sync', { force: true });
@@ -123,12 +133,11 @@ async function runTests() {
       [
         'GET /api/stats/token/minute?minutes=60&stepMinutes=5',
         'GET /api/stats/token/model-trend/minute?minutes=60',
-        'GET /api/stats/token/account-trend/minute?minutes=120',
         'POST /api/proxy/droid/sync',
       ],
       'mapped requests',
     );
-    assertEqual(captured[3].body, JSON.stringify({ force: true }), 'droid sync body');
+    assertEqual(captured[2].body, JSON.stringify({ force: true }), 'droid sync body');
   });
 
   await test('sends local usage millisecond bounds without serializing open endpoints', async () => {
@@ -144,21 +153,20 @@ async function runTests() {
     assertDeepEqual(report, { sources: [] }, 'report');
   });
 
-  await test('substitutes accountId into remove_account_forbidden_model path without duplicating in body', async () => {
-    mockJsonResponse = { removed: true };
-    await request('remove_account_forbidden_model', {
-      accountId: 'acc-123',
-      model: 'gemini-4-neon',
+  await test('substitutes id into user token PATCH path without duplicating in body', async () => {
+    mockJsonResponse = { ok: true };
+    await request('update_user_token', {
+      id: 'tok-123',
+      username: 'alice',
     });
     assertEqual(captured.length, 1, 'request count');
-    assertEqual(captured[0].method, 'POST', 'method');
-    assertEqual(captured[0].url, '/api/accounts/acc-123/remove-forbidden-model', 'url');
-    assertEqual(captured[0].body, JSON.stringify({ model: 'gemini-4-neon' }), 'body');
+    assertEqual(captured[0].method, 'PATCH', 'method');
+    assertEqual(captured[0].url, '/api/user-tokens/tok-123', 'url');
+    assertEqual(captured[0].body, JSON.stringify({ username: 'alice' }), 'body');
   });
 
   await test('maps get_acp_status to the Web ACP status endpoint via GET', async () => {
     mockJsonResponse = {
-      enabled: true,
       running: true,
       logged_in: true,
       agy_version: '1.6.4',
