@@ -4105,6 +4105,12 @@ pub async fn handle_completions(
             .and_then(|obj| obj.remove("input"))
             .and_then(|value| match value {
                 Value::Array(items) => Some(items),
+                // 协议允许 input 直接是字符串，等价于一条用户消息
+                Value::String(text) => Some(vec![json!({
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": text}]
+                })]),
                 _ => None,
             })
             .unwrap_or_default();
