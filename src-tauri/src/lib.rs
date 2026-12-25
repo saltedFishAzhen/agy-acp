@@ -614,7 +614,7 @@ pub fn run() {
             Ok(true) => return,
             Ok(false) => {}
             Err(e) => {
-                eprintln!("\x1b[31m[Antigravity CLI Error]\x1b[0m {}", e);
+                eprintln!("\x1b[31m[Agy ACP Error]\x1b[0m {}", e);
                 std::process::exit(1);
             }
         }

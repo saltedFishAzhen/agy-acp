@@ -260,7 +260,7 @@ async fn handle_sync_command(args: &[String]) -> Result<(), String> {
     let proxy_url = format!("http://127.0.0.1:{}", port);
 
     println!(
-        "\x1b[34m[Antigravity CLI]\x1b[0m 正在一键同步 Agent 工具配置 / Syncing Agent config (目标/Target: \x1b[1m{}\x1b[0m)...",
+        "\x1b[34m[Agy ACP]\x1b[0m 正在一键同步 Agent 工具配置 / Syncing Agent config (目标/Target: \x1b[1m{}\x1b[0m)...",
         target_app
     );
 
