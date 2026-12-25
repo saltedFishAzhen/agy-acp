@@ -80,7 +80,14 @@ impl Gateway {
                 .unwrap(),
         };
         for _ in 0..300 {
-            if gateway.get("/api/proxy/acp/status").await.0 == 200 {
+            // 管理接口先可用，反代服务随后才启用；两者都就绪才算启动完成
+            if gateway.get("/api/proxy/acp/status").await.0 == 200
+                && !gateway
+                    .get("/v1/models")
+                    .await
+                    .1
+                    .contains("Proxy service is currently disabled")
+            {
                 return gateway;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
