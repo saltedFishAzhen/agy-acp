@@ -16,25 +16,24 @@ fn fake_agent_path() -> PathBuf {
     BUILT
         .get_or_init(|| {
             // 只跑 `--test media` 时 Cargo 不会编译 examples，构建锁在测试运行前已释放，可在测试内补建。
-            let exe = std::env::current_exe().expect("current_exe");
-            let debug_dir = exe.parent().and_then(Path::parent).expect("deps parent");
-            let target_dir = debug_dir.parent().expect("target dir");
-            let status = std::process::Command::new(env!("CARGO"))
+            // 可执行文件位置以 cargo 报告为准：不同版本的 target 目录结构不同。
+            let output = std::process::Command::new(env!("CARGO"))
                 .args(["build", "--quiet", "--example", "fake_media"])
-                .arg("--manifest-path")
-                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
-                .arg("--target-dir")
-                .arg(target_dir)
+                .arg("--message-format=json")
                 .current_dir(env!("CARGO_MANIFEST_DIR"))
-                .status()
+                .stderr(std::process::Stdio::inherit())
+                .output()
                 .expect("invoke cargo build for fake_media");
-            assert!(status.success(), "failed to build fake_media example");
-            let name = if cfg!(windows) {
-                "fake_media.exe"
-            } else {
-                "fake_media"
-            };
-            let candidate = debug_dir.join("examples").join(name);
+            assert!(
+                output.status.success(),
+                "failed to build fake_media example"
+            );
+            let candidate = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|message| message["target"]["name"] == "fake_media")
+                .find_map(|message| message["executable"].as_str().map(PathBuf::from))
+                .expect("cargo did not report the fake_media executable");
             assert!(candidate.is_file(), "missing {}", candidate.display());
             candidate
         })

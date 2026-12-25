@@ -20,7 +20,11 @@ on:
       - "tsconfig*.json"
       - "postcss.config.*"
       - "index.html"
-      - ".github/workflows/docker.yml"
+      # 只改测试时镜像内容不变，不重新构建；只改本工作流时可手动触发
+      - "!src-tauri/tests/**"
+      - "!src-tauri/crates/*/tests/**"
+      - "!src-tauri/crates/*/examples/**"
+      - "!src/**/__tests__/**"
 
 permissions:
   contents: read
