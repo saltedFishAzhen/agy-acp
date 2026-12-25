@@ -3,28 +3,10 @@ name: Docker Image
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
     tags:
       - "v*"
       # 只构建镜像，不触发 release.yml 的桌面端发布
       - "docker-v*"
-    paths:
-      - "docker/**"
-      - "src-tauri/**"
-      - "src/**"
-      - "public/**"
-      - "package*.json"
-      - "vite.config.*"
-      - "tailwind.config.*"
-      - "tsconfig*.json"
-      - "postcss.config.*"
-      - "index.html"
-      # 只改测试时镜像内容不变，不重新构建；只改本工作流时可手动触发
-      - "!src-tauri/tests/**"
-      - "!src-tauri/crates/*/tests/**"
-      - "!src-tauri/crates/*/examples/**"
-      - "!src/**/__tests__/**"
 
 permissions:
   contents: read
@@ -64,12 +46,10 @@ jobs:
           if [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" = "tag" ]; then
             version="${REF_NAME#docker-}"
             tags+=("$version")
-            # 预发布标签（含 -）不覆盖 latest
-            if [[ "$version" != *-* ]]; then
+            # docker-v* 总是更新 latest；v* 预发布标签（含 -）不更新
+            if [[ "$REF_NAME" == docker-* || "$version" != *-* ]]; then
               tags+=("latest")
             fi
-          elif [ "$EVENT_NAME" = "push" ] && [ "$REF_NAME" = "main" ]; then
-            tags+=("latest" "sha-$short_sha")
           elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             tags+=("sha-$short_sha")
             if [ "$REF_NAME" = "main" ]; then

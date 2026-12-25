@@ -84,9 +84,9 @@ agy acp --login --gemini-dir "/path/to/acp/gemini"
 
 **镜像标签规则**：
 
-- push 到 `main`：`latest` 和 `sha-<短哈希>`
+- push 到 `main`：**不构建镜像**，只有打标签或手动触发才构建
 - push `v*` 标签：版本号标签（如 `v4.8.2`）；带 `-` 的预发布标签（如 `v4.8.2-beta.1`）**不更新 `latest`**，正式 `v*` 标签同时更新 `latest`。注意 `v*` 标签还会触发 `release.yml` 发布桌面端
-- push `docker-v*` 标签：**只构建镜像**，不发布桌面端；镜像标签去掉 `docker-` 前缀（如 `docker-v5.0.8-acp.1` 得到 `v5.0.8-acp.1`），是否更新 `latest` 的规则同上
+- push `docker-v*` 标签：**只构建镜像**，不发布桌面端；镜像标签去掉 `docker-` 前缀（如 `docker-v5.0.8-acp.1` 得到 `v5.0.8-acp.1`），并更新 `latest`
 - 手动触发（`workflow_dispatch`）：`sha-<短哈希>`；在 `main` 分支上手动触发时同时更新 `latest`
 - 每次构建另推送架构标签 `sha-<短哈希>-amd64` 和 `sha-<短哈希>-arm64`，多架构清单从这两个标签合并（同时便于单独排障）
 

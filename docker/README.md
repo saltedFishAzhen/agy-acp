@@ -192,8 +192,9 @@ ACP 模式啟動官方 `agy acp` 子進程作為上游，一個容器實例只�
 
 **標籤規則**：
 
-- push 到 `main`：`latest` 和 `sha-<短哈希>`
+- push 到 `main`：**不構建鏡像**，只有打標籤或手動觸發才構建
 - push `v*` 標籤：版本號標籤（如 `v4.8.2`）；帶 `-` 的預發布標籤不更新 `latest`，正式 `v*` 標籤同時更新 `latest`
+- push `docker-v*` 標籤：**只構建鏡像**，不發布桌面端；鏡像標籤去掉 `docker-` 前綴，並更新 `latest`
 - 手動觸發（`workflow_dispatch`）：`sha-<短哈希>`，在 `main` 分支上同時更新 `latest`
 - 每次構建另保留架構標籤 `sha-<短哈希>-amd64` / `sha-<短哈希>-arm64`，供多架構清單合併與排障使用
 
