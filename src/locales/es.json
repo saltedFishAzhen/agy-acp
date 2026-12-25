@@ -1124,6 +1124,24 @@
                 "use_system_proxy": "Heredar proxy del sistema",
                 "use_system_proxy_desc": "Detectar automáticamente el proxy del sistema operativo y variables de entorno sin proxy manual (no requiere modo TUN)"
             },
+            "acp": {
+                "title": "Upstream ACP (agy acp)",
+                "status_disabled": "No habilitado",
+                "status_running": "En ejecución",
+                "status_not_logged_in": "Sin sesión iniciada",
+                "status_error": "Error",
+                "version_label": "Versión de agy",
+                "models_count": "{{count}} modelos",
+                "single_account_hint": "Al activarlo, solo se usa la cuenta que tenga iniciada sesión agy en ese momento; el grupo de cuentas, la rotación y la programación de cuotas no participan.",
+                "agy_path_label": "Ruta del ejecutable de agy (opcional)",
+                "agy_path_placeholder": "Déjalo vacío para buscar agy en PATH",
+                "agy_path_hint": "Si se deja vacío, se busca agy automáticamente en PATH.",
+                "gemini_dir_label": "Directorio de configuración de agy (opcional)",
+                "gemini_dir_placeholder": "Vacío para usar el predeterminado (<dir. de datos>/acp/gemini)",
+                "gemini_dir_hint": "Si se deja vacío, se usa el directorio predeterminado <dir. de datos>/acp/gemini.",
+                "login_title": "Iniciar sesión en agy",
+                "restart_hint": "Los cambios de ACP se aplican al reiniciar el servicio de proxy."
+            },
             "scheduling": {
                 "title": "Rotación y Programación de Cuentas",
                 "title_tooltip": "Controla cómo las sesiones se vinculan a cuentas y cómo se manejan los límites de tasa.",

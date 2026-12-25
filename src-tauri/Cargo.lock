@@ -3,6 +3,24 @@
 version = 4
 
 [[package]]
+name = "acp-bridge"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "futures",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -119,6 +137,7 @@ checksum = "34fde25430d87a9388dadbe6e34d7f72a462c8b43ac8d309b42b0a8505d7e2a5"
 name = "antigravity-tools"
 version = "5.0.8"
 dependencies = [
+ "acp-bridge",
  "aes-gcm",
  "am-local-usage",
  "anyhow",

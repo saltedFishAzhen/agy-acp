@@ -1670,6 +1670,19 @@ fn default_model_binding_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct AcpConfig {
+    /// 启用后所有上游请求改走 `agy acp`，账号池不再参与
+    #[serde(default)]
+    pub enabled: bool,
+    /// agy 可执行文件路径；None 或空白表示从 PATH 查找
+    #[serde(default)]
+    pub agy_path: Option<String>,
+    /// agy 独立配置目录；None 或空白表示 `<数据目录>/acp/gemini`
+    #[serde(default)]
+    pub gemini_dir: Option<String>,
+}
+
 /// 反代服务配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProxyConfig {
@@ -1749,6 +1762,10 @@ pub struct ProxyConfig {
     /// 上游代理配置
     #[serde(default)]
     pub upstream_proxy: UpstreamProxyConfig,
+
+    /// ACP 上游模式配置（启用后改走 `agy acp` 子进程）
+    #[serde(default)]
+    pub acp: AcpConfig,
 
     /// 是否只在 /v1/models 中暴露真实配额模型（隐藏内置虚拟别名）
     #[serde(default)]
@@ -2027,6 +2044,7 @@ impl Default for ProxyConfig {
             internal_error_log_retention: InternalErrorLogRetentionConfig::default(),
             debug_logging: DebugLoggingConfig::default(),
             upstream_proxy: UpstreamProxyConfig::default(),
+            acp: AcpConfig::default(),
             only_raw_quota_models: false,
             hide_unlisted_official_models: false,
             blocked_models: Vec::new(),
@@ -2171,6 +2189,43 @@ pub enum ProxySelectionStrategy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acp_config_defaults_for_legacy_proxy_config() {
+        // 旧配置文件不包含 acp 字段，反序列化后应保持关闭且路径为空
+        let json = r#"{"enabled":false,"port":8045,"api_key":"sk-test","auto_start":false}"#;
+        let cfg: ProxyConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(cfg.acp, AcpConfig::default());
+        assert!(!cfg.acp.enabled);
+        assert!(cfg.acp.agy_path.is_none());
+        assert!(cfg.acp.gemini_dir.is_none());
+
+        // acp 内部字段部分缺失时同样回退默认值
+        let partial: AcpConfig = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert!(partial.enabled);
+        assert_eq!(partial.agy_path, None);
+        assert_eq!(partial.gemini_dir, None);
+    }
+
+    #[test]
+    fn acp_config_roundtrip_preserves_fields() {
+        let original = AcpConfig {
+            enabled: true,
+            agy_path: Some("/opt/agy/bin/agy".to_string()),
+            gemini_dir: Some("/tmp/agy-gemini".to_string()),
+        };
+        let serialized = serde_json::to_string(&original).unwrap();
+        let restored: AcpConfig = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(restored, original);
+
+        let cfg = ProxyConfig {
+            acp: original,
+            ..ProxyConfig::default()
+        };
+        let cfg_json = serde_json::to_string(&cfg).unwrap();
+        let cfg_restored: ProxyConfig = serde_json::from_str(&cfg_json).unwrap();
+        assert_eq!(cfg_restored.acp, cfg.acp);
+    }
 
     #[test]
     fn test_normalize_proxy_url() {

@@ -1296,6 +1296,24 @@
                 "use_system_proxy": "自动继承系统代理",
                 "use_system_proxy_desc": "未配置手动上游代理时，自动读取操作系统代理与环境变量（无需开启 TUN 模式）"
             },
+            "acp": {
+                "title": "ACP 上游 (agy acp)",
+                "status_disabled": "未启用",
+                "status_running": "运行中",
+                "status_not_logged_in": "未登录",
+                "status_error": "出错",
+                "version_label": "agy 版本",
+                "models_count": "{{count}} 个模型",
+                "single_account_hint": "启用后只用 agy 当前登录的一个账号，账号池、轮换和配额调度不参与。",
+                "agy_path_label": "agy 可执行文件路径（可选）",
+                "agy_path_placeholder": "留空则从 PATH 查找 agy",
+                "agy_path_hint": "留空时自动从系统 PATH 中查找 agy。",
+                "gemini_dir_label": "agy 独立配置目录（可选）",
+                "gemini_dir_placeholder": "留空则使用默认目录（<数据目录>/acp/gemini）",
+                "gemini_dir_hint": "留空时使用默认目录 <数据目录>/acp/gemini。",
+                "login_title": "登录 agy 账号",
+                "restart_hint": "ACP 上游设置的改动需要重启反代服务后生效。"
+            },
             "scheduling": {
                 "title": "账号轮换与会话调度",
                 "title_tooltip": "控制会话如何绑定到账号，以及触发限流时的行为。",

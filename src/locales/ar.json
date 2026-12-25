@@ -1115,6 +1115,24 @@
                 "use_system_proxy": "وراثة وكيل النظام تلقائياً",
                 "use_system_proxy_desc": "اكتشاف إعدادات وكيل النظام والبيئة تلقائياً عند عدم تكوين وكيل يدوي (لا حاجة لوضع TUN)"
             },
+            "acp": {
+                "title": "المصدر العلوي ACP (agy acp)",
+                "status_disabled": "غير مفعّل",
+                "status_running": "قيد التشغيل",
+                "status_not_logged_in": "غير مسجّل الدخول",
+                "status_error": "خطأ",
+                "version_label": "إصدار agy",
+                "models_count": "{{count}} نموذجًا",
+                "single_account_hint": "عند التفعيل، تُستخدم فقط حساب واحد مسجّل الدخول حاليًا في agy، ولا تشارك مجموعة الحسابات أو التدوير أو جدولة الحصص.",
+                "agy_path_label": "مسار ملف agy التنفيذي (اختياري)",
+                "agy_path_placeholder": "اتركه فارغًا للبحث عن agy في PATH",
+                "agy_path_hint": "عند تركه فارغًا يتم البحث عن agy تلقائيًا في متغير PATH.",
+                "gemini_dir_label": "مجلد إعدادات agy (اختياري)",
+                "gemini_dir_placeholder": "اتركه فارغًا لاستخدام الافتراضي (<مجلد البيانات>/acp/gemini)",
+                "gemini_dir_hint": "عند تركه فارغًا يُستخدم المجلد الافتراضي <مجلد البيانات>/acp/gemini.",
+                "login_title": "تسجيل الدخول إلى حساب agy",
+                "restart_hint": "تسري تغييرات إعدادات ACP بعد إعادة تشغيل خدمة البروكسي."
+            },
             "scheduling": {
                 "title": "تناوب الحسابات والجدولة",
                 "title_tooltip": "يتحكم في كيفية ربط الجلسات بالحسابات وكيفية معالجة حدود المعدل.",

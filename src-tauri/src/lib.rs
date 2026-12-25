@@ -31,6 +31,40 @@ fn env_flag_enabled(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// 应用 ACP 上游的环境变量覆盖；返回是否有字段被修改。
+/// 真假值规则沿用 ABV_BIND_LOCAL_ONLY（1/true/yes/on 为真，其余为假）；
+/// 路径类变量忽略空白字符串，避免空环境变量误清空已保存的路径。
+fn apply_acp_env_overrides(
+    acp: &mut crate::proxy::config::AcpConfig,
+    enabled: Option<&str>,
+    agy_path: Option<&str>,
+    gemini_dir: Option<&str>,
+) -> bool {
+    let mut modified = false;
+    if let Some(raw) = enabled {
+        let value = matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        );
+        if acp.enabled != value {
+            acp.enabled = value;
+            modified = true;
+        }
+    }
+    for (target, raw) in [
+        (&mut acp.agy_path, agy_path),
+        (&mut acp.gemini_dir, gemini_dir),
+    ] {
+        if let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) {
+            if target.as_deref() != Some(trimmed) {
+                *target = Some(trimmed.to_string());
+                modified = true;
+            }
+        }
+    }
+    modified
+}
+
 #[cfg(target_os = "linux")]
 fn is_wayland_session() -> bool {
     std::env::var("WAYLAND_DISPLAY")
@@ -275,6 +309,20 @@ pub async fn run_headless_server(
         env_hub_platform.as_deref(),
     ) {
         info!("Using Hub fingerprint configuration from environment variables");
+        persist_modified = true;
+    }
+
+    // Support ACP upstream overrides from env
+    let env_acp_enabled = std::env::var("ABV_ACP_ENABLED").ok();
+    let env_agy_path = std::env::var("ABV_AGY_PATH").ok();
+    let env_acp_gemini_dir = std::env::var("ABV_ACP_GEMINI_DIR").ok();
+    if apply_acp_env_overrides(
+        &mut config.proxy.acp,
+        env_acp_enabled.as_deref(),
+        env_agy_path.as_deref(),
+        env_acp_gemini_dir.as_deref(),
+    ) {
+        info!("Using ACP upstream configuration from environment variables");
         persist_modified = true;
     }
 
@@ -1025,6 +1073,7 @@ pub fn run() {
             commands::proxy::start_proxy_service,
             commands::proxy::stop_proxy_service,
             commands::proxy::get_proxy_status,
+            commands::proxy::get_acp_status,
             commands::proxy::get_proxy_stats,
             commands::proxy::get_proxy_logs,
             commands::proxy::get_proxy_logs_paginated,
@@ -1253,3 +1302,66 @@ fn ensure_cli_symlinks() {
 
 #[cfg(not(unix))]
 fn ensure_cli_symlinks() {}
+
+#[cfg(test)]
+mod tests {
+    use super::apply_acp_env_overrides;
+    use crate::proxy::config::AcpConfig;
+
+    #[test]
+    fn acp_env_enabled_parses_truthy_and_falsy_like_existing_flags() {
+        for truthy in ["1", "true", "TRUE", " yes ", "On"] {
+            let mut acp = AcpConfig::default();
+            assert!(apply_acp_env_overrides(&mut acp, Some(truthy), None, None));
+            assert!(acp.enabled, "expected {:?} to enable ACP", truthy);
+        }
+
+        for falsy in ["0", "false", "off", "no", "2", ""] {
+            let mut acp = AcpConfig {
+                enabled: true,
+                ..AcpConfig::default()
+            };
+            assert!(apply_acp_env_overrides(&mut acp, Some(falsy), None, None));
+            assert!(!acp.enabled, "expected {:?} to disable ACP", falsy);
+        }
+    }
+
+    #[test]
+    fn acp_env_overrides_ignore_missing_or_unchanged_values() {
+        let mut acp = AcpConfig {
+            enabled: true,
+            agy_path: Some("/usr/local/bin/agy".to_string()),
+            gemini_dir: Some("/data/acp".to_string()),
+        };
+
+        assert!(!apply_acp_env_overrides(&mut acp, None, None, None));
+        assert!(!apply_acp_env_overrides(
+            &mut acp,
+            Some("true"),
+            Some("  "),
+            Some(""),
+        ));
+        assert!(!apply_acp_env_overrides(
+            &mut acp,
+            Some("1"),
+            Some("/usr/local/bin/agy"),
+            None,
+        ));
+        assert_eq!(acp.agy_path.as_deref(), Some("/usr/local/bin/agy"));
+        assert_eq!(acp.gemini_dir.as_deref(), Some("/data/acp"));
+    }
+
+    #[test]
+    fn acp_env_overrides_trim_paths_and_report_modification() {
+        let mut acp = AcpConfig::default();
+        assert!(apply_acp_env_overrides(
+            &mut acp,
+            Some("true"),
+            Some("  /opt/agy  "),
+            Some("  /srv/gemini "),
+        ));
+        assert!(acp.enabled);
+        assert_eq!(acp.agy_path.as_deref(), Some("/opt/agy"));
+        assert_eq!(acp.gemini_dir.as_deref(), Some("/srv/gemini"));
+    }
+}

@@ -1134,8 +1134,7 @@ impl UpstreamClient {
             crate::proxy::system_proxy::resolve_effective_upstream_proxy_url(proxy_config.as_ref())
         {
             if let Ok(proxy) = rquest::Proxy::all(&url) {
-                let redacted =
-                    crate::proxy::proxy_pool::ProxyPoolManager::redact_proxy_url(&url);
+                let redacted = crate::proxy::proxy_pool::ProxyPoolManager::redact_proxy_url(&url);
                 tracing::info!(
                     shards = shard_count,
                     "UpstreamClient enabled proxy: {}",
@@ -1985,6 +1984,12 @@ impl UpstreamClient {
         extra_headers: std::collections::HashMap<String, String>,
         account_id: Option<&str>, // [NEW] Account ID
     ) -> Result<UpstreamCallResult, String> {
+        if crate::proxy::acp::is_enabled() {
+            Self::capture_upstream_request_snapshot(&header::HeaderMap::new(), &body, account_id);
+        }
+        if let Some(result) = crate::proxy::acp::call(method, &body).await {
+            return result;
+        }
         self.call_v1_internal_with_headers_on_endpoints(
             &V1_INTERNAL_BASE_URL_FALLBACKS,
             method,

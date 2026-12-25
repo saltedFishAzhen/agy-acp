@@ -84,6 +84,16 @@ pub fn resolve_requested_model_with_origin(
     (requested.to_string(), false)
 }
 
+/// ACP 上游自己裁决模型是否存在，这里只应用用户的自定义映射。
+/// `auto:` 目标依赖账号池的配额目录，此时没有意义，保留原名由桥接层按系列匹配。
+fn resolve_acp_model(requested: &str, custom_mapping: &HashMap<String, String>) -> (String, bool) {
+    let (target, custom) = resolve_requested_model_with_origin(requested, custom_mapping);
+    if target.starts_with("auto:") {
+        return (requested.to_string(), false);
+    }
+    (target, custom)
+}
+
 /// 仅应用「用户自定义映射」与官方淘汰重定向；无命中时保留原值，不做任何系统映射。
 pub fn resolve_requested_model(
     requested: &str,
@@ -414,6 +424,10 @@ pub async fn gate_inbound_model_scoped_with_origin(
     if requested.is_empty() {
         return (ModelGate::NotFound, false);
     }
+    if crate::proxy::acp::is_enabled() {
+        let (model, custom) = resolve_acp_model(requested, &*custom_mapping.read().await);
+        return (ModelGate::Allow(model), custom);
+    }
 
     // 自定义映射与号池自适应暗路由前置解析（持读锁传引用，零 HashMap::clone）：
     // 用户显式声明的别名与 auto: 自适应协议目标优先转换为目标物理/逻辑模型
@@ -644,6 +658,9 @@ pub async fn gate_inbound_model_exists_scoped(
     let requested = requested_model.map(str::trim).unwrap_or("");
     if requested.is_empty() {
         return ModelGate::NotFound;
+    }
+    if crate::proxy::acp::is_enabled() {
+        return ModelGate::Allow(resolve_acp_model(requested, &*custom_mapping.read().await).0);
     }
 
     let final_model = {

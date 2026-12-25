@@ -4,6 +4,22 @@ export interface UpstreamProxyConfig {
     use_system_proxy?: boolean;
 }
 
+export interface AcpConfig {
+    enabled: boolean;
+    agy_path?: string | null;
+    gemini_dir?: string | null;
+}
+
+export interface AcpStatus {
+    enabled: boolean;
+    running: boolean;
+    logged_in: boolean;
+    agy_version?: string | null;
+    models: string[];
+    login_command?: string | null;
+    error?: string | null;
+}
+
 export type ModelBindingPolicy = 'exclusive' | 'priority';
 
 export interface ModelAccountBinding {
@@ -33,6 +49,7 @@ export interface ProxyConfig {
     internal_error_log_retention?: InternalErrorLogRetentionConfig;
     debug_logging?: DebugLoggingConfig;
     upstream_proxy: UpstreamProxyConfig;
+    acp?: AcpConfig;
     preferred_account_id?: string | null;
     scheduling?: StickySessionConfig;
     experimental?: ExperimentalConfig;

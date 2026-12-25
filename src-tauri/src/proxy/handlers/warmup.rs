@@ -61,6 +61,34 @@ pub struct WarmupResponse {
     pub error_type: Option<String>,
 }
 
+fn acp_warmup_response(
+    req: &WarmupRequest,
+    result: Result<(), acp_bridge::BridgeError>,
+    elapsed: std::time::Duration,
+) -> Response {
+    let (status, message, error) = match result {
+        Ok(()) => (200, format!("Warmup triggered for {}", req.model), None),
+        Err(e) => (e.status, e.message.clone(), Some(e.message)),
+    };
+    (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+        Json(WarmupResponse {
+            success: error.is_none(),
+            message,
+            log_id: None,
+            duration_ms: Some(elapsed.as_millis() as u64),
+            status: Some(status),
+            account_email: None,
+            account_id: None,
+            is_retired: None,
+            is_server_error: error.as_ref().map(|_| status >= 500),
+            error_type: error.as_ref().map(|_| "acp_error".to_string()),
+            error,
+        }),
+    )
+        .into_response()
+}
+
 /// 处理预热请求
 pub async fn handle_warmup(
     State(state): State<AppState>,
@@ -81,6 +109,10 @@ pub async fn handle_warmup(
         "[Warmup-API] ========== START: email={}, model={} (mapped={}) ==========",
         req.email, req.model, mapped_model
     );
+
+    if let Some(result) = crate::proxy::acp::warm_up(&req.model, req.probe_intent).await {
+        return acp_warmup_response(&req, result, start_time.elapsed());
+    }
 
     // ===== 步骤 1: 获取 Token =====
     let (access_token, project_id, account_id) =

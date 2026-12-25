@@ -1124,6 +1124,24 @@
                 "use_system_proxy": "システムプロキシを自動継承",
                 "use_system_proxy_desc": "手動プロキシ未設定時にOSや環境変数のプロキシを自動検出します（TUNモード不要）"
             },
+            "acp": {
+                "title": "ACP アップストリーム (agy acp)",
+                "status_disabled": "無効",
+                "status_running": "実行中",
+                "status_not_logged_in": "未ログイン",
+                "status_error": "エラー",
+                "version_label": "agy バージョン",
+                "models_count": "{{count}} モデル",
+                "single_account_hint": "有効にすると、agy に現在ログインしている 1 つのアカウントのみが使用されます。アカウントプール、ローテーション、クォータスケジューリングは適用されません。",
+                "agy_path_label": "agy 実行ファイルパス（任意）",
+                "agy_path_placeholder": "空欄の場合は PATH から agy を検索",
+                "agy_path_hint": "空欄の場合はシステムの PATH から agy を自動検索します。",
+                "gemini_dir_label": "agy 設定ディレクトリ（任意）",
+                "gemini_dir_placeholder": "空欄の場合は既定値（<データディレクトリ>/acp/gemini）",
+                "gemini_dir_hint": "空欄の場合は既定ディレクトリ <データディレクトリ>/acp/gemini を使用します。",
+                "login_title": "agy アカウントへのログイン",
+                "restart_hint": "ACP アップストリーム設定の変更は、プロキシサービスの再起動後に有効になります。"
+            },
             "scheduling": {
                 "title": "アカウントローテーションとスケジューリング",
                 "title_tooltip": "セッションをアカウントにバインドする方法と、レート制限の処理方法を制御します。",

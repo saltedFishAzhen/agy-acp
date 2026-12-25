@@ -156,6 +156,24 @@ async function runTests() {
     assertEqual(captured[0].body, JSON.stringify({ model: 'gemini-4-neon' }), 'body');
   });
 
+  await test('maps get_acp_status to the Web ACP status endpoint via GET', async () => {
+    mockJsonResponse = {
+      enabled: true,
+      running: true,
+      logged_in: true,
+      agy_version: '1.6.4',
+      models: ['gemini-4-neon-high'],
+      error: null,
+    };
+    const status = await request('get_acp_status');
+    assertDeepEqual(captured.pop(), {
+      url: '/api/proxy/acp/status',
+      method: 'GET',
+      body: undefined,
+    });
+    assertEqual((status as { running: boolean }).running, true, 'status payload');
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed > 0) {
     throw new Error(`${failed} test(s) failed`);

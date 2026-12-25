@@ -1633,6 +1633,20 @@ pub async fn execute_count_tokens(
         Some(&body),
     );
 
+    // agy 不提供计数接口，直接用本地估算，不当作上游故障处理。
+    if crate::proxy::acp::is_enabled() {
+        return (
+            StatusCode::OK,
+            [
+                ("X-Account-Email", "offline-estimate"),
+                ("X-Mapped-Model", mapped_model.as_str()),
+                ("X-Upstream-Model", config.final_model.as_str()),
+            ],
+            Json(json!({ "totalTokens": crate::proxy::pipeline::estimate_tokens(&body) })),
+        )
+            .into_response();
+    }
+
     let anchor = SessionManager::gemini_content_anchor(&body);
     let session_scope = crate::proxy::thinking_store::SessionScope::resolve(
         &headers,

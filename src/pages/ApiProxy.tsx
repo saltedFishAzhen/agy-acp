@@ -41,7 +41,7 @@ import {
     AlertTriangle,
     ShieldAlert
 } from 'lucide-react';
-import { AppConfig, ProxyConfig, StickySessionConfig, ExperimentalConfig, RECOMMENDED_PROMPT_REWRITE_PRESETS } from '../types/config';
+import { AppConfig, ProxyConfig, StickySessionConfig, ExperimentalConfig, AcpConfig, RECOMMENDED_PROMPT_REWRITE_PRESETS } from '../types/config';
 import { useConfigStore } from '../stores/useConfigStore';
 import {
     applyModelMappingEntry,
@@ -69,6 +69,7 @@ import MultimodalSettings from '../components/settings/MultimodalSettings';
 import TimeoutSettings from '../components/settings/TimeoutSettings';
 import AgentSettings from '../components/settings/AgentSettings';
 import ModelAccountBindingManager from '../components/settings/proxy/ModelAccountBindingManager';
+import AcpUpstreamSettings from '../components/proxy/AcpUpstreamSettings';
 import { CircuitBreakerConfig } from '../types/config';
 import { RequestDetailModal, ProxyRequestLog } from '../components/proxy/RequestDetailModal';
 
@@ -1077,6 +1078,12 @@ export default function ApiProxy() {
             }
         };
         saveConfig(newAppConfig);
+    };
+
+    const updateAcpConfig = (updates: Partial<AcpConfig>) => {
+        if (!appConfig) return;
+        const currentAcp: AcpConfig = appConfig.proxy.acp ?? { enabled: false };
+        updateProxyConfig({ acp: { ...currentAcp, ...updates } });
     };
 
     const updateExperimentalConfig = (updates: Partial<ExperimentalConfig>) => {
@@ -3303,6 +3310,20 @@ print(response.choices[0].message.content)`;
                 {
                     !configLoading && !configError && appConfig && activeMenuTab === 'settings' && (
                         <div className="space-y-4">
+                            {/* ACP Upstream Mode (agy acp) */}
+                            <CollapsibleCard
+                                title={t('proxy.config.acp.title')}
+                                icon={<Terminal size={18} className="text-blue-500" />}
+                                enabled={appConfig.proxy.acp?.enabled ?? false}
+                                onToggle={(enabled) => updateAcpConfig({ enabled })}
+                                defaultExpanded={appConfig.proxy.acp?.enabled ?? false}
+                            >
+                                <AcpUpstreamSettings
+                                    config={appConfig.proxy.acp}
+                                    onChange={updateAcpConfig}
+                                />
+                            </CollapsibleCard>
+
                             {/* Account Scheduling & Rotation */}
                             <CollapsibleCard
                                 title={t('proxy.config.scheduling.title')}

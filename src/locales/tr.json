@@ -1119,6 +1119,24 @@
                 "use_system_proxy": "Sistem Proxy'sini Otomatik Devral",
                 "use_system_proxy_desc": "Manuel proxy yapılandırılmadığında işletim sistemi ve ortam proxy ayarlarını otomatik algılar (TUN modu gerekmez)"
             },
+            "acp": {
+                "title": "ACP Üst Akışı (agy acp)",
+                "status_disabled": "Etkin değil",
+                "status_running": "Çalışıyor",
+                "status_not_logged_in": "Giriş yapılmadı",
+                "status_error": "Hata",
+                "version_label": "agy sürümü",
+                "models_count": "{{count}} model",
+                "single_account_hint": "Etkinleştirildiğinde yalnızca agy'de şu anda oturum açık olan tek hesap kullanılır; hesap havuzu, rotasyon ve kota zamanlaması devre dışı kalır.",
+                "agy_path_label": "agy çalıştırılabilir yolu (isteğe bağlı)",
+                "agy_path_placeholder": "Boş bırakılırsa agy PATH içinde aranır",
+                "agy_path_hint": "Boş bırakılırsa agy sistem PATH'inden otomatik bulunur.",
+                "gemini_dir_label": "agy yapılandırma dizini (isteğe bağlı)",
+                "gemini_dir_placeholder": "Boşsa varsayılan kullanılır (<veri dizini>/acp/gemini)",
+                "gemini_dir_hint": "Boş bırakılırsa varsayılan dizin <veri dizini>/acp/gemini kullanılır.",
+                "login_title": "agy hesabına giriş",
+                "restart_hint": "ACP üst akış ayarlarındaki değişiklikler proxy hizmeti yeniden başlatıldığında geçerli olur."
+            },
             "scheduling": {
                 "title": "Hesap Rotasyonu ve Zamanlama",
                 "title_tooltip": "Oturumların hesaplara nasıl bağlandığını ve oran limitlerinin nasıl işlendiğini kontrol eder.",

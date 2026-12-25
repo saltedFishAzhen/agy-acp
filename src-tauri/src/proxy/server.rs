@@ -1084,6 +1084,7 @@ impl AxumServer {
             .route("/proxy/droid/restore", post(admin_execute_droid_restore))
             .route("/proxy/droid/config", post(admin_get_droid_config_content))
             .route("/proxy/status", get(admin_get_proxy_status))
+            .route("/proxy/acp/status", get(admin_get_acp_status))
             .route("/proxy/pool/config", get(admin_get_proxy_pool_config))
             .route("/proxy/pool/bindings", get(admin_get_all_account_bindings))
             .route("/proxy/pool/bind", post(admin_bind_account_proxy))
@@ -2706,11 +2707,24 @@ async fn admin_get_proxy_status(
     })))
 }
 
+async fn admin_get_acp_status() -> impl IntoResponse {
+    Json(crate::proxy::acp::status().await)
+}
+
 async fn admin_start_proxy_service(State(state): State<AppState>) -> impl IntoResponse {
     // 1. 持久化配置 (修复 #1166)
     let _ = crate::modules::config::update_app_config(|config| {
         config.proxy.auto_start = true;
     });
+
+    match crate::modules::config::load_app_config() {
+        Ok(config) => {
+            if let Err(e) = crate::proxy::acp::configure(&config.proxy.acp).await {
+                logger::log_error(&format!("[API] 应用 ACP 上游配置失败: {}", e));
+            }
+        }
+        Err(e) => logger::log_error(&format!("[API] 读取配置失败，沿用当前上游: {}", e)),
+    }
 
     // 2. 确保账号已加载 (如果是第一次启动)
     if let Err(e) = state.token_manager.load_accounts().await {

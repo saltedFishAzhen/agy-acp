@@ -24,11 +24,17 @@ path = "src/main.rs"
 name = "antigravity-server"
 path = "src/bin/server.rs"
 
+# 测试程序兼任假 agy，需要自己处理命令行参数
+[[test]]
+name = "acp_upstream"
+harness = false
+
 [build-dependencies]
 tauri-build = { version = "^2.2.5", features = [] }
 
 [dependencies]
 am-local-usage = { path = "vendor/am-local-usage" }
+acp-bridge = { path = "crates/acp-bridge" }
 tauri = { version = "^2.2.5", features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }

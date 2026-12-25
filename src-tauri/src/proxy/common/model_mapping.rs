@@ -1187,6 +1187,9 @@ pub fn finalize_gated_model_route(
     from_custom_route: bool,
     client_effort: Option<&str>,
 ) -> String {
+    if crate::proxy::acp::is_enabled() {
+        return crate::proxy::acp::route_model(gated_model, client_effort);
+    }
     let override_suffixed = crate::proxy::config::get_thinking_budget_config()
         .mode_mapping
         .override_suffixed_models;

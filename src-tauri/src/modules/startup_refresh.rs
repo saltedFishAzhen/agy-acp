@@ -41,6 +41,11 @@ pub fn spawn_startup_quota_refresh(
             }
         };
 
+        // ACP 模式不使用本地账号，后台不得再用它们的 OAuth 凭据访问上游
+        if app_config.proxy.acp.enabled {
+            return;
+        }
+
         if config::is_silent_mode_effective(&app_config) {
             logger::log_info(
                 "[StartupRefresh] Silent mode is enabled; skipping startup quota refresh",

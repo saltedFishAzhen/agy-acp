@@ -1117,6 +1117,24 @@
                 "use_system_proxy": "Tự động kế thừa Proxy hệ thống",
                 "use_system_proxy_desc": "Tự động phát hiện proxy hệ điều hành và biến môi trường khi chưa cấu hình proxy thủ công (không cần chế độ TUN)"
             },
+            "acp": {
+                "title": "Upstream ACP (agy acp)",
+                "status_disabled": "Chưa bật",
+                "status_running": "Đang chạy",
+                "status_not_logged_in": "Chưa đăng nhập",
+                "status_error": "Lỗi",
+                "version_label": "Phiên bản agy",
+                "models_count": "{{count}} mô hình",
+                "single_account_hint": "Khi bật, chỉ dùng một tài khoản hiện đang đăng nhập trong agy; pool tài khoản, luân phiên và lịch quota không tham gia.",
+                "agy_path_label": "Đường dẫn tệp thực thi agy (tùy chọn)",
+                "agy_path_placeholder": "Để trống để tìm agy trong PATH",
+                "agy_path_hint": "Nếu để trống, agy sẽ được tìm tự động trong PATH hệ thống.",
+                "gemini_dir_label": "Thư mục cấu hình agy (tùy chọn)",
+                "gemini_dir_placeholder": "Để trống dùng thư mục mặc định (<thư mục dữ liệu>/acp/gemini)",
+                "gemini_dir_hint": "Nếu để trống, dùng thư mục mặc định <thư mục dữ liệu>/acp/gemini.",
+                "login_title": "Đăng nhập tài khoản agy",
+                "restart_hint": "Thay đổi cài đặt ACP có hiệu lực sau khi khởi động lại dịch vụ proxy."
+            },
             "scheduling": {
                 "title": "Điều phối & Xoay vòng Tài khoản",
                 "title_tooltip": "Kiểm soát cách phiên (session) gắn với tài khoản và cách xử lý giới hạn tốc độ (rate limit).",

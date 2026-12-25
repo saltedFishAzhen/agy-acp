@@ -551,6 +551,9 @@ impl TokenManager {
     }
 
     pub(crate) fn enabled_account_ids(&self) -> Vec<String> {
+        if let Some((_, _, _, account_id, _)) = crate::proxy::acp::credentials() {
+            return vec![account_id];
+        }
         self.tokens
             .iter()
             .map(|entry| entry.key().clone())
@@ -1055,6 +1058,12 @@ impl TokenManager {
 
     /// 从主应用账号目录加载所有账号
     pub async fn load_accounts(&self) -> Result<usize, String> {
+        // ACP 模式下账号由 agy 自己管理；清空账号池，后台的 token 刷新与探针随之失去对象。
+        if crate::proxy::acp::is_enabled() {
+            self.tokens.clear();
+            self.sync_image_scheduler_accounts();
+            return Ok(1);
+        }
         let accounts_dir = self.resolved_data_dir().join("accounts");
 
         if !accounts_dir.exists() {
@@ -1241,6 +1250,9 @@ impl TokenManager {
 
     /// 重新加载指定账号（用于配额更新后的实时同步）
     pub async fn reload_account(&self, account_id: &str) -> Result<(), String> {
+        if crate::proxy::acp::is_enabled() {
+            return Ok(());
+        }
         let path = self
             .data_dir
             .join("accounts")
@@ -4575,6 +4587,9 @@ impl TokenManager {
         allowed_accounts: Option<&HashSet<String>>,
         scheduler_saturated: Option<&HashSet<String>>,
     ) -> Result<(String, String, String, String, u64), String> {
+        if let Some(credentials) = crate::proxy::acp::credentials() {
+            return Ok(credentials);
+        }
         let now_ts = chrono::Utc::now().timestamp();
         let mut tokens_snapshot: Vec<ProxyToken> = self
             .tokens
@@ -5780,6 +5795,9 @@ impl TokenManager {
     }
 
     pub fn len(&self) -> usize {
+        if crate::proxy::acp::is_enabled() {
+            return 1;
+        }
         self.tokens.len()
     }
 

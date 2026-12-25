@@ -205,6 +205,11 @@ pub fn start_auto_refresh(
                 }
             };
 
+            // ACP 模式不使用本地账号，后台不得再用它们的 OAuth 凭据访问上游
+            if app_config.proxy.acp.enabled {
+                continue;
+            }
+
             let now = chrono::Utc::now().timestamp();
             let last_full = get_last_refresh_timestamp();
             let last_active = get_last_active_refresh_timestamp();

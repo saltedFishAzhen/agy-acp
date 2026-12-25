@@ -241,6 +241,7 @@ pub async fn handle_audio_transcription(
         PreparedAudioOutcome::Ready(prepared) => prepared,
         PreparedAudioOutcome::Reject(err_resp) => return err_resp,
     };
+    let resolved_model = crate::proxy::acp::transcription_model(resolved_model).await;
 
     if let Some(ext) = user_identity.as_ref() {
         let req_model = if raw_model.trim().is_empty() {

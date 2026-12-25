@@ -180,6 +180,9 @@ pub async fn internal_start_proxy_service(
     // 使用自定义 Drop guard 确保无论成功失败都会重置 starting 状态
     let _starting_guard = StartingGuard(state.starting.clone());
 
+    // 必须先于账号加载：是否启用 ACP 决定账号池是否参与
+    crate::proxy::acp::configure(&config.acp).await?;
+
     // Ensure monitor exists
     {
         let mut monitor_lock = state.monitor.write().await;
@@ -625,6 +628,10 @@ pub async fn shutdown_headless_service(state: &ProxyServiceState) {
         admin.axum_server.set_running(false).await;
         admin.stop().await;
     }
+
+    if let Err(e) = crate::proxy::acp::configure(&Default::default()).await {
+        tracing::warn!("Failed to stop the ACP upstream: {}", e);
+    }
 }
 
 pub(crate) fn snapshot_proxy_status(state: &ProxyServiceState) -> ProxyStatus {
@@ -686,6 +693,12 @@ pub(crate) fn snapshot_proxy_status(state: &ProxyServiceState) -> ProxyStatus {
             }
         }
     }
+}
+
+/// 获取 ACP 上游状态
+#[tauri::command]
+pub async fn get_acp_status() -> Result<crate::proxy::acp::AcpStatus, String> {
+    Ok(crate::proxy::acp::status().await)
 }
 
 /// 获取反代服务状态

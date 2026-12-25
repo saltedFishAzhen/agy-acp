@@ -1121,6 +1121,24 @@
                 "use_system_proxy": "自動繼承系統代理",
                 "use_system_proxy_desc": "未設定手動上游代理時，自動讀取作業系統代理與環境變數（無需開啟 TUN 模式）"
             },
+            "acp": {
+                "title": "ACP 上游 (agy acp)",
+                "status_disabled": "未啟用",
+                "status_running": "運作中",
+                "status_not_logged_in": "未登入",
+                "status_error": "發生錯誤",
+                "version_label": "agy 版本",
+                "models_count": "{{count}} 個模型",
+                "single_account_hint": "啟用後僅使用 agy 目前登入的一個帳號，帳號池、輪換與配額排程不參與。",
+                "agy_path_label": "agy 執行檔路徑（選填）",
+                "agy_path_placeholder": "留空則從 PATH 尋找 agy",
+                "agy_path_hint": "留空時自動從系統 PATH 尋找 agy。",
+                "gemini_dir_label": "agy 獨立設定目錄（選填）",
+                "gemini_dir_placeholder": "留空則使用預設目錄（<資料目錄>/acp/gemini）",
+                "gemini_dir_hint": "留空時使用預設目錄 <資料目錄>/acp/gemini。",
+                "login_title": "登入 agy 帳號",
+                "restart_hint": "ACP 上游設定的變更需要重新啟動反代服務後才會生效。"
+            },
             "scheduling": {
                 "title": "帳號輪換與會話排程",
                 "title_tooltip": "控制會話如何繫結到帳號，以及觸發限流時的行為。",

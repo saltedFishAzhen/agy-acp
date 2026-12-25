@@ -1109,6 +1109,24 @@
                 "use_system_proxy": "Warisi Proksi Sistem Secara Automatik",
                 "use_system_proxy_desc": "Kesan tetapan proksi OS dan persekitaran secara automatik apabila tiada proksi manual dikonfigurasikan (tidak perlu mod TUN)"
             },
+            "acp": {
+                "title": "Huluan ACP (agy acp)",
+                "status_disabled": "Tidak dibolehkan",
+                "status_running": "Sedang berjalan",
+                "status_not_logged_in": "Belum log masuk",
+                "status_error": "Ralat",
+                "version_label": "Versi agy",
+                "models_count": "{{count}} model",
+                "single_account_hint": "Apabila dibolehkan, hanya satu akaun yang sedang log masuk dalam agy digunakan; kumpulan akaun, putaran dan penjadualan kuota tidak terlibat.",
+                "agy_path_label": "Laluan fail boleh laku agy (pilihan)",
+                "agy_path_placeholder": "Biarkan kosong untuk mencari agy dalam PATH",
+                "agy_path_hint": "Jika kosong, agy dicari secara automatik dalam PATH sistem.",
+                "gemini_dir_label": "Direktori konfigurasi agy (pilihan)",
+                "gemini_dir_placeholder": "Kosong untuk lalai (<direktori data>/acp/gemini)",
+                "gemini_dir_hint": "Jika kosong, direktori lalai <direktori data>/acp/gemini digunakan.",
+                "login_title": "Log masuk akaun agy",
+                "restart_hint": "Perubahan tetapan ACP berkuat kuasa selepas perkhidmatan proksi dimulakan semula."
+            },
             "scheduling": {
                 "title": "Putaran & Penjadualan Akaun",
                 "title_tooltip": "Mengawal bagaimana sesi diikat kepada akaun dan bagaimana had kadar dikendalikan.",

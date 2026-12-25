@@ -433,6 +433,10 @@ pub fn determine_retry_strategy_adaptive(
     if is_model_not_found_error(status_code, error_text) {
         return RetryStrategy::NoRetry;
     }
+    // ACP 上游只有一个账号，限流时无号可换，原样交给客户端决定何时重试
+    if status_code == 429 && crate::proxy::acp::is_enabled() {
+        return RetryStrategy::NoRetry;
+    }
 
     let lower = error_text.to_lowercase();
     match status_code {

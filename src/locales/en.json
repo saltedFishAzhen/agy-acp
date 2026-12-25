@@ -1297,6 +1297,24 @@
                 "use_system_proxy": "Inherit System Proxy",
                 "use_system_proxy_desc": "Automatically detect OS and environment proxy settings when no manual upstream proxy is configured (no TUN mode required)"
             },
+            "acp": {
+                "title": "ACP Upstream (agy acp)",
+                "status_disabled": "Disabled",
+                "status_running": "Running",
+                "status_not_logged_in": "Not signed in",
+                "status_error": "Error",
+                "version_label": "agy version",
+                "models_count": "{{count}} models",
+                "single_account_hint": "When enabled, only the single account currently signed in to agy is used; the account pool, rotation, and quota scheduling do not participate.",
+                "agy_path_label": "agy executable path (optional)",
+                "agy_path_placeholder": "Leave blank to find agy from PATH",
+                "agy_path_hint": "When left blank, agy is looked up automatically from PATH.",
+                "gemini_dir_label": "agy config directory (optional)",
+                "gemini_dir_placeholder": "Leave blank to use default (<data dir>/acp/gemini)",
+                "gemini_dir_hint": "When left blank, the default directory <data dir>/acp/gemini is used.",
+                "login_title": "Sign in to agy",
+                "restart_hint": "Changes to ACP upstream settings take effect after restarting the proxy service."
+            },
             "scheduling": {
                 "title": "Account Rotation & Scheduling",
                 "title_tooltip": "Controls how sessions are bound to accounts and how rate limits are handled.",

@@ -375,8 +375,15 @@ pub async fn collect_model_list_entries(
     };
 
     let only_raw = *state.only_raw_quota_models.read().await;
-    let model_ids =
-        get_all_dynamic_models(&state.custom_mapping, Some(&state.token_manager), only_raw).await;
+    let model_ids = if crate::proxy::acp::is_enabled() {
+        let mut models = crate::proxy::acp::status().await.models;
+        if !models.is_empty() {
+            models.push(crate::proxy::acp::IMAGE_MODEL.to_string());
+        }
+        models
+    } else {
+        get_all_dynamic_models(&state.custom_mapping, Some(&state.token_manager), only_raw).await
+    };
     let metadata_map = get_all_dynamic_models_metadata(
         &state.custom_mapping,
         Some(&state.token_manager),

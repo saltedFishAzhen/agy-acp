@@ -237,6 +237,11 @@ pub fn start_scheduler(
                 continue;
             };
 
+            // ACP 模式不使用本地账号，后台不得再用它们的 OAuth 凭据访问上游
+            if app_config.proxy.acp.enabled {
+                continue;
+            }
+
             // Must be enabled by user in Settings and not paused by silent mode
             if !app_config.scheduled_warmup.enabled || config::is_silent_mode_effective(&app_config)
             {

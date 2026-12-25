@@ -8,6 +8,7 @@ pub mod server;
 pub mod token_manager;
 
 // 新架构模块
+pub mod acp; // ACP 上游（官方 agy 进程）
 pub mod audio; // 音频处理模块
 pub mod cache_manager; // Context Cache 管理 (前缀哈希 → cache_id 映射)
 pub mod cache_profile; // 签名缓存环境自适应预设
