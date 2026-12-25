@@ -1979,12 +1979,13 @@ impl UpstreamClient {
         &self,
         method: &str,
         access_token: &str,
-        body: Value,
+        mut body: Value,
         query_string: Option<&str>,
         extra_headers: std::collections::HashMap<String, String>,
         account_id: Option<&str>, // [NEW] Account ID
     ) -> Result<UpstreamCallResult, String> {
         if crate::proxy::acp::is_enabled() {
+            Self::prepare_outbound_body(method, &mut body);
             Self::capture_upstream_request_snapshot(&header::HeaderMap::new(), &body, account_id);
         }
         if let Some(result) = crate::proxy::acp::call(method, &body).await {
@@ -2013,25 +2014,7 @@ impl UpstreamClient {
         extra_headers: std::collections::HashMap<String, String>,
         account_id: Option<&str>, // [NEW] Account ID
     ) -> Result<UpstreamCallResult, String> {
-        // [DEFENSE] 全局终极防御拦截：净化所有发往上游报文中的损坏/空 inlineData 以及触发 Google WAF 拦截的违规计费元数据，并最终统一对齐官方信封与前缀拓扑
-        crate::proxy::mappers::prompt_sanitizer::PromptSanitizer::with_rewrite_snapshot(|| {
-            if let Some(inner) = body.get_mut("request") {
-                crate::proxy::mappers::common_utils::sanitize_gemini_payload_inline_data(inner);
-                crate::proxy::mappers::prompt_sanitizer::PromptSanitizer::sanitize_gemini_payload(
-                    inner,
-                );
-                crate::proxy::mappers::common_utils::ensure_gemini_payload_ends_with_user(inner);
-            } else {
-                crate::proxy::mappers::common_utils::sanitize_gemini_payload_inline_data(&mut body);
-                crate::proxy::mappers::prompt_sanitizer::PromptSanitizer::sanitize_gemini_payload(
-                    &mut body,
-                );
-                crate::proxy::mappers::common_utils::ensure_gemini_payload_ends_with_user(
-                    &mut body,
-                );
-            }
-            Self::finalize_request_body(method, &mut body);
-        });
+        Self::prepare_outbound_body(method, &mut body);
 
         // [Pipeline First] 在**统一的转出报文**（Gemini Canonical IR）上估一次 token：
         // 四条协议适配器最终都汇聚到这里，因此估算口径天然一致，
@@ -2929,6 +2912,28 @@ impl UpstreamClient {
             );
             return Err(final_err);
         }
+    }
+
+    /// 出站前的统一处理，每条上游路径（含 ACP）发出请求前都必须执行一次：
+    /// 用户的提示词改写规则只在这里作用于系统提示词和对话内容，跳过它规则就不生效。
+    fn prepare_outbound_body(method: &str, body: &mut Value) {
+        // [DEFENSE] 全局终极防御拦截：净化所有发往上游报文中的损坏/空 inlineData 以及触发 Google WAF 拦截的违规计费元数据，并最终统一对齐官方信封与前缀拓扑
+        crate::proxy::mappers::prompt_sanitizer::PromptSanitizer::with_rewrite_snapshot(|| {
+            if let Some(inner) = body.get_mut("request") {
+                crate::proxy::mappers::common_utils::sanitize_gemini_payload_inline_data(inner);
+                crate::proxy::mappers::prompt_sanitizer::PromptSanitizer::sanitize_gemini_payload(
+                    inner,
+                );
+                crate::proxy::mappers::common_utils::ensure_gemini_payload_ends_with_user(inner);
+            } else {
+                crate::proxy::mappers::common_utils::sanitize_gemini_payload_inline_data(body);
+                crate::proxy::mappers::prompt_sanitizer::PromptSanitizer::sanitize_gemini_payload(
+                    body,
+                );
+                crate::proxy::mappers::common_utils::ensure_gemini_payload_ends_with_user(body);
+            }
+            Self::finalize_request_body(method, body);
+        });
     }
 
     /// Finish envelope construction on the transport-owned body.

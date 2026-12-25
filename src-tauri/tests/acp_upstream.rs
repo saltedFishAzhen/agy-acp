@@ -29,7 +29,11 @@ fn main() {
     }
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let whole = async {
-            tokio::join!(serves_every_protocol(), reports_failures_explicitly());
+            tokio::join!(
+                serves_every_protocol(),
+                prompt_rewrite_rules_reach_agy(),
+                reports_failures_explicitly()
+            );
         };
         tokio::time::timeout(Duration::from_secs(120), whole)
             .await
@@ -93,6 +97,12 @@ impl Gateway {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         panic!("gateway did not start");
+    }
+
+    /// 假 agy 逐条记录收到的消息。
+    fn received_by_agy(&self) -> String {
+        let work = self._data.path().join("acp").join("work");
+        std::fs::read_to_string(work.join("fake_acp.jsonl")).unwrap()
     }
 
     async fn get(&self, path: &str) -> (u16, String) {
@@ -206,6 +216,59 @@ async fn serves_every_protocol() {
         .await;
     assert_eq!(missing.0, 404, "{}", missing.1);
     rate_limits_are_returned_at_once(&gateway).await;
+}
+
+/// 用户的提示词改写规则必须作用于每种协议真正发给 agy 的系统提示词。
+async fn prompt_rewrite_rules_reach_agy() {
+    let gateway = Gateway::start(&std::env::current_exe().unwrap(), None).await;
+    let mut config = parse(gateway.get("/api/config").await);
+    config["proxy"]["prompt_rewrite"]["enabled"] = json!(true);
+    config["proxy"]["prompt_rewrite"]["rules"] = json!([{
+        "id": "regression", "pattern": "LegacyBanner", "replacement": "NeutralBanner",
+        "scope": "prompt", "enabled": true
+    }]);
+    let saved = gateway.post("/api/config", json!({"config": config})).await;
+    assert_eq!(saved.0, 200, "{}", saved.1);
+
+    let system = |tag: &str| format!("{tag} LegacyBanner: answer briefly.");
+    let native = format!("/v1beta/models/{MODEL}:generateContent");
+    let requests = [
+        (
+            "via-claude",
+            "/v1/messages",
+            json!({"model": MODEL, "max_tokens": 64,
+            "system": system("via-claude"), "messages": [{"role": "user", "content": "hi"}]}),
+        ),
+        (
+            "via-chat",
+            "/v1/chat/completions",
+            json!({"model": MODEL, "messages": [
+            {"role": "system", "content": system("via-chat")}, {"role": "user", "content": "hi"}]}),
+        ),
+        (
+            "via-responses",
+            "/v1/responses",
+            json!({"model": MODEL,
+            "instructions": system("via-responses"), "input": "hi"}),
+        ),
+        (
+            "via-gemini",
+            native.as_str(),
+            json!({
+            "systemInstruction": {"parts": [{"text": system("via-gemini")}]},
+            "contents": [{"role": "user", "parts": [{"text": "hi"}]}]}),
+        ),
+    ];
+    for (tag, path, body) in requests {
+        let (status, reply) = gateway.post(path, body).await;
+        assert_eq!(status, 200, "{path}: {reply}");
+        let received = gateway.received_by_agy();
+        assert_contains(&received, &format!("{tag} NeutralBanner"));
+        assert!(
+            !received.contains("LegacyBanner"),
+            "{path}: rule not applied"
+        );
+    }
 }
 
 /// 单账号限流时重试没有意义，网关不得退避后再试。
