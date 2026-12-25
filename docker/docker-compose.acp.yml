@@ -1,0 +1,47 @@
+# ACP 上游单账号部署：一个实例只绑定一个 agy 登录账号。
+# 不同账号请用不同的 compose 项目名（-p）、宿主端口（PORT）分别启动，切勿共用数据卷。
+name: agy-acp
+
+services:
+  antigravity-manager:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        USE_MIRROR: ${USE_MIRROR:-auto}
+        AGY_VERSION: ${AGY_VERSION:-1.6.4}
+        INSTALL_AGY: ${INSTALL_AGY:-1}
+        AGY_SHA256_AMD64: ${AGY_SHA256_AMD64:-67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0}
+        AGY_SHA256_ARM64: ${AGY_SHA256_ARM64:-eeade1b2b4f13bb950c1eceea202ba3ed3476ddc09a356ee442c711293361564}
+    image: ${ACP_IMAGE:-ghcr.io/saltedfishazhen/agy-acp:latest}
+    init: true
+    ports:
+      # 端口映射只绑定宿主机回环地址；容器内监听 0.0.0.0，否则 Docker 端口转发无法到达进程
+      - "127.0.0.1:${PORT:-8045}:8045"
+    volumes:
+      # 命名卷自动带项目名前缀，登录凭据和 agy 配置都持久化在卷内
+      - acp_data:/root/.antigravity_tools
+    environment:
+      ABV_ACP_ENABLED: "1"
+      ABV_AGY_PATH: ${ABV_AGY_PATH:-agy}
+      ABV_ACP_GEMINI_DIR: ${ABV_ACP_GEMINI_DIR:-/root/.antigravity_tools/acp/gemini}
+      ABV_DATA_DIR: /root/.antigravity_tools
+      API_KEY: "${API_KEY:?API_KEY must be set (export API_KEY=... or put it in .env)}"
+      ABV_API_KEY: "${API_KEY:?API_KEY must be set (export API_KEY=... or put it in .env)}"
+      WEB_PASSWORD: ${WEB_PASSWORD:-}
+      ABV_BIND_LOCAL_ONLY: "false"
+      PORT: "8045"
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true"
+      # 强制把 token 写进 gemini_dir 的文件，避免写进容器临时密钥环导致重启丢登录
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      ABV_MAX_BODY_SIZE: ${ABV_MAX_BODY_SIZE:-104857600}
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "3"
+
+volumes:
+  acp_data:

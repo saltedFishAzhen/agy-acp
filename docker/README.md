@@ -183,3 +183,95 @@ docker tag antigravity-manager:latest lbjlaq/antigravity-manager:4.3.0
 docker push lbjlaq/antigravity-manager:latest
 docker push lbjlaq/antigravity-manager:4.3.0
 ```
+
+## 🤖 ACP 上游模式（agy acp，單賬號）
+
+ACP 模式啟動官方 `agy acp` 子進程作為上游，一個容器實例只使用一個在 agy 中登錄的 Google 賬號，不使用賬號池輪換、後台額度刷新或定時預熱；原有 OAuth 模式與默認配置不變。
+
+鏡像由 GitHub CI（`.github/workflows/docker.yml`，名稱 **Docker Image**）原生構建（amd64 / arm64，不用 QEMU），每個架構先本地冒煙測試（`agy --version` 為 1.6.4；`ABV_ACP_ENABLED=1` + 隨機 `API_KEY` 啟動未登錄容器，`/health` 返回 200 且 `/api/proxy/acp/status` 返回 `enabled=true`、`logged_in=false` 及非空 `login_command`）通過後才推送並合併多架構清單。`docker-compose.acp.yml` 的 `image` 默認為 `${ACP_IMAGE:-ghcr.io/saltedfishazhen/agy-acp:latest}`（通用地址為 `ghcr.io/<倉庫所有者小寫>/<倉庫名小寫>`），並保留 `build` 段供自行構建。
+
+**標籤規則**：
+
+- push 到 `main`：`latest` 和 `sha-<短哈希>`
+- push `v*` 標籤：版本號標籤（如 `v4.8.2`）；帶 `-` 的預發布標籤不更新 `latest`，正式 `v*` 標籤同時更新 `latest`
+- 手動觸發（`workflow_dispatch`）：`sha-<短哈希>`，在 `main` 分支上同時更新 `latest`
+- 每次構建另保留架構標籤 `sha-<短哈希>-amd64` / `sha-<短哈希>-arm64`，供多架構清單合併與排障使用
+
+> [!IMPORTANT]
+> GHCR 包首次發布後可能是私有的。日常拉取前請在 GitHub 倉庫的 **Packages → 包設置（Package settings → Change visibility）** 把包改為 Public；未公開前請先在宿主机執行 `docker login ghcr.io`（用有讀包權限的 GitHub 賬號與 PAT），否則 `docker compose pull` 會報 `denied` 或 `unauthorized`。
+
+三個 Dockerfile（`Dockerfile`、`Dockerfile.backend`、`Dockerfile.backend.localdist`）都支持以下構建參數：
+
+| 構建參數 | 默認值 | 說明 |
+| :--- | :--- | :--- |
+| `AGY_VERSION` | `1.6.4` | 安裝的 agy 版本，從官方 GitHub Release 同名 tag 下載 |
+| `AGY_SHA256_AMD64` | `67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0` | `agy_cli_linux_x64.tar.gz` 的官方 SHA256（取自 Release API `digest` 並實下載核對） |
+| `AGY_SHA256_ARM64` | `eeade1b2b4f13bb950c1eceea202ba3ed3476ddc09a356ee442c711293361564` | `agy_cli_linux_arm64.tar.gz` 的官方 SHA256（同上） |
+| `INSTALL_AGY` | `1` | 設為 `0`（如 `--build-arg INSTALL_AGY=0`）時最終鏡像不安裝 agy |
+| `USE_MIRROR` | `auto` | 原有 apt / npm / cargo 鏡像邏輯不變；agy 安裝包只走官方 GitHub 源，不經過 `USE_MIRROR` 鏡像 |
+
+構建階段**不請求 `api.github.com`**（避免共享出口 IP 未認證限流），下載後用對應 `AGY_SHA256_*` 校驗並核對 `agy --version`。**改 `AGY_VERSION` 時必須同時傳對應的 `AGY_SHA256_AMD64` 和 `AGY_SHA256_ARM64`**（compose 自行構建可用同名環境變量傳入），否則校驗失敗即構建失敗。鏡像已內置 `AGY_CLI_DISABLE_AUTO_UPDATE=true` 關閉 agy 自更新。詳細能力邊界與排障見 [docs/acp_upstream.md](../docs/acp_upstream.md)。
+
+### 1. 首次登錄並啟動（日常拉取，在項目根目錄執行）
+
+`API_KEY` 必須由用戶提供；未設置或設為空時 `docker compose` 會直接報錯。端口默認只綁定到宿主機 `127.0.0.1`（可用 `PORT` 改宿主端口，容器內仍為 8045）。
+
+```bash
+export API_KEY='換成強隨機密鑰'
+
+# 日常拉取 GHCR 預構建鏡像
+docker compose -f docker/docker-compose.acp.yml pull
+
+# 首次登錄：用 run 不需要服務已啟動，也不會占用宿主端口映射。
+# 必須加 --entrypoint agy 覆蓋鏡像默認的 tini + 網關 ENTRYPOINT。
+docker compose -f docker/docker-compose.acp.yml run --rm --entrypoint agy \
+  antigravity-manager acp --login --gemini-dir /root/.antigravity_tools/acp/gemini
+
+# 在本地電腦瀏覽器打開終端給出的鏈接完成授權，把授權碼（或落地頁完整 URL）粘回終端回車後，再啟動：
+docker compose -f docker/docker-compose.acp.yml up -d
+
+# 以後日常升級
+docker compose -f docker/docker-compose.acp.yml pull
+docker compose -f docker/docker-compose.acp.yml up -d
+```
+
+想固定某個版本或 `sha-` 標籤，可設 `ACP_IMAGE`（如 `ACP_IMAGE=ghcr.io/saltedfishazhen/agy-acp:sha-<短哈希>`）。也可以把 `API_KEY=...`、`ACP_IMAGE=...` 寫進執行命令所在目錄的 `.env` 文件（或用 `--env-file <路徑>` 指定），免去每次 `export`。Windows PowerShell 設環境變量用 `$env:API_KEY = "..."`，後續 `docker compose` 命令相同。
+
+**自行構建才用 `build`**：
+
+```bash
+docker compose -f docker/docker-compose.acp.yml build
+docker compose -f docker/docker-compose.acp.yml up -d
+# 或一條命令重建並啟動：
+docker compose -f docker/docker-compose.acp.yml up -d --build
+```
+
+若容器已經在運行，也可以用 `exec` 登錄（`exec` 不需要 `--entrypoint`）：
+
+```bash
+docker compose -f docker/docker-compose.acp.yml exec antigravity-manager \
+  agy acp --login --gemini-dir /root/.antigravity_tools/acp/gemini
+```
+
+登錄後可在 Web 管理後台的 **API 反代 → ACP 上游 (agy acp)** 查看狀態徽標，或直接用客戶端調用 `http://127.0.0.1:8045/v1`（請求帶 `API_KEY`）。
+
+### 2. 數據持久化與憑證位置
+
+- 命名卷 `acp_data` 掛載到容器內 `/root/.antigravity_tools`，Compose 實際創建的卷名為 `<項目名>_acp_data`（默認項目名 `agy-acp`，即 `agy-acp_acp_data`）。
+- `ABV_ACP_GEMINI_DIR` 默認為 `/root/.antigravity_tools/acp/gemini`，就在該卷內。不要把它改到卷外路徑，否則容器重建後會掉登錄。
+- Compose 已設置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`，強制 agy 使用 `gemini_dir` 下的文件憑證而不是容器臨時密鑰環，保證 `run` 登錄和網關運行讀寫同一份憑證。
+
+### 3. 再開第二個實例（另一個賬號）
+
+每個實例使用**不同的 compose 項目名 `-p`**、**不同的宿主端口 `PORT`** 和各自的 `API_KEY`；命名卷會自動按項目名隔離成 `<項目名>_acp_data`，不要讓兩個實例共用同一卷。
+
+```bash
+# 第二個賬號：項目名 agy-acp-2、宿主端口 8046
+export API_KEY2='第二個賬號用的強密鑰'
+API_KEY="$API_KEY2" PORT=8046 docker compose -p agy-acp-2 -f docker/docker-compose.acp.yml pull
+API_KEY="$API_KEY2" PORT=8046 docker compose -p agy-acp-2 -f docker/docker-compose.acp.yml run --rm --entrypoint agy \
+  antigravity-manager acp --login --gemini-dir /root/.antigravity_tools/acp/gemini
+API_KEY="$API_KEY2" PORT=8046 docker compose -p agy-acp-2 -f docker/docker-compose.acp.yml up -d
+```
+
+第二個實例訪問地址為 `http://127.0.0.1:8046/v1`。停止某個實例時只對對應 `-p` 項目執行 `down`（加 `-v` 才會刪除該項目的數據卷，慎用）。

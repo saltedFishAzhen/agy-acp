@@ -135,6 +135,14 @@ jobs:
           cargo test --lib proxy::proxy_pool::tests -- --test-threads=1
           cargo test --test proxy_pool_tls -- --test-threads=1
 
+      - name: Run ACP upstream regressions (Linux)
+        if: startsWith(matrix.platform, 'ubuntu')
+        timeout-minutes: 15
+        run: |
+          cd src-tauri
+          cargo test --test acp_upstream
+          cargo test --manifest-path crates/acp-bridge/Cargo.toml
+
       - name: Run admin & deep-health parity tests (Linux)
         if: startsWith(matrix.platform, 'ubuntu')
         timeout-minutes: 5

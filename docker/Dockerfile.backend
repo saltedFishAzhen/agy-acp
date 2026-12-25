@@ -103,6 +103,44 @@ ENV PORT=8045
 # Bound glibc malloc arenas to prevent multi-thread heap fragmentation (Issue #4054)
 ENV MALLOC_ARENA_MAX=2
 
+# 关闭 agy 自更新，避免运行期后台改写二进制导致版本漂移
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
+# 官方 install.sh 只装最新版且不接受版本参数，固定版本改用官方 GitHub Release 标签资产
+# 构建期不请求 api.github.com 以免触发未认证限流；改 AGY_VERSION 时必须同步传对应 AGY_SHA256_*
+ARG INSTALL_AGY=1
+ARG AGY_VERSION=1.6.4
+ARG AGY_SHA256_AMD64=67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0
+ARG AGY_SHA256_ARM64=eeade1b2b4f13bb950c1eceea202ba3ed3476ddc09a356ee442c711293361564
+ARG TARGETARCH
+RUN if [ "$INSTALL_AGY" = "1" ]; then \
+    set -eu; \
+    arch="${TARGETARCH:-}"; \
+    if [ -z "$arch" ]; then \
+        case "$(uname -m)" in \
+            x86_64|amd64) arch=amd64 ;; \
+            arm64|aarch64) arch=arm64 ;; \
+        esac; \
+    fi; \
+    case "$arch" in \
+        amd64) asset_arch=x64; expected_sha256="$AGY_SHA256_AMD64" ;; \
+        arm64) asset_arch=arm64; expected_sha256="$AGY_SHA256_ARM64" ;; \
+        *) echo "agy supports only amd64 and arm64 Linux, got: $arch" >&2; exit 1 ;; \
+    esac; \
+    if ! printf '%s' "$expected_sha256" | grep -Eq '^[0-9a-f]{64}$'; then \
+        echo "ERROR: AGY_SHA256 for ${arch} must be 64 hex chars (pass AGY_SHA256_AMD64 / AGY_SHA256_ARM64 matching AGY_VERSION=${AGY_VERSION})" >&2; \
+        exit 1; \
+    fi; \
+    asset="agy_cli_linux_${asset_arch}.tar.gz"; \
+    tmp_dir="$(mktemp -d)"; \
+    url="https://github.com/google-antigravity/antigravity-cli/releases/download/${AGY_VERSION}/${asset}"; \
+    curl -fsSL --retry 5 --retry-all-errors -o "$tmp_dir/$asset" "$url"; \
+    echo "$expected_sha256  $tmp_dir/$asset" | sha256sum -c -; \
+    tar -xzf "$tmp_dir/$asset" -C "$tmp_dir" antigravity; \
+    install -m 0755 "$tmp_dir/antigravity" /usr/local/bin/agy; \
+    rm -rf "$tmp_dir"; \
+    agy --version | grep -Fx "$AGY_VERSION"; \
+    fi
+
 # Expose the proxy/admin port
 EXPOSE 8045
 

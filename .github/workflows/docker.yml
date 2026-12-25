@@ -1,0 +1,249 @@
+name: Docker Image
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+      # 只构建镜像，不触发 release.yml 的桌面端发布
+      - "docker-v*"
+    paths:
+      - "docker/**"
+      - "src-tauri/**"
+      - "src/**"
+      - "public/**"
+      - "package*.json"
+      - "vite.config.*"
+      - "tailwind.config.*"
+      - "tsconfig*.json"
+      - "postcss.config.*"
+      - "index.html"
+      - ".github/workflows/docker.yml"
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    name: Prepare image metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      tags: ${{ steps.meta.outputs.tags }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+    steps:
+      - name: Compute image name and tags
+        id: meta
+        shell: bash
+        env:
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${REPOSITORY,,}"
+          short_sha="${SHA:0:7}"
+          tags=()
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" = "tag" ]; then
+            version="${REF_NAME#docker-}"
+            tags+=("$version")
+            # 预发布标签（含 -）不覆盖 latest
+            if [[ "$version" != *-* ]]; then
+              tags+=("latest")
+            fi
+          elif [ "$EVENT_NAME" = "push" ] && [ "$REF_NAME" = "main" ]; then
+            tags+=("latest" "sha-$short_sha")
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            tags+=("sha-$short_sha")
+            if [ "$REF_NAME" = "main" ]; then
+              tags+=("latest")
+            fi
+          fi
+          if [ "${#tags[@]}" -eq 0 ]; then
+            tags+=("sha-$short_sha")
+          fi
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$short_sha" >> "$GITHUB_OUTPUT"
+          echo "tags=${tags[*]}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build and smoke (${{ matrix.arch }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            platform: linux/amd64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            platform: linux/arm64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and load image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: ${{ matrix.platform }}
+          load: true
+          push: false
+          tags: ${{ needs.prepare.outputs.image }}:build-${{ matrix.arch }}
+          build-args: |
+            USE_MIRROR=false
+            INSTALL_AGY=1
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
+
+      - name: Smoke test agy, /health and ACP status
+        shell: bash
+        env:
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          local_tag="$IMAGE:build-$ARCH"
+          version_out="$(docker run --rm --entrypoint agy "$local_tag" --version | tr -d '\r\n')"
+          echo "agy version: $version_out"
+          if [ "$version_out" != "1.6.4" ]; then
+            echo "Expected agy 1.6.4, got: $version_out" >&2
+            exit 1
+          fi
+
+          cid=""
+          cleanup() {
+            if [ -n "$cid" ]; then
+              echo "=== smoke container logs ($ARCH) ==="
+              docker logs "$cid" 2>&1 || true
+              docker rm -f "$cid" || true
+            fi
+          }
+          trap cleanup EXIT
+
+          random_key="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          cid="$(docker run -d \
+            --name "acp-smoke-${ARCH}-${GITHUB_RUN_ID}" \
+            -e ABV_ACP_ENABLED=1 \
+            -e API_KEY="$random_key" \
+            -e ABV_API_KEY="$random_key" \
+            -e WEB_PASSWORD="$random_key" \
+            -e ABV_BIND_LOCAL_ONLY=false \
+            -p 127.0.0.1::8045 \
+            "$local_tag")"
+          port="$(docker inspect -f '{{(index (index .NetworkSettings.Ports "8045/tcp") 0).HostPort}}' "$cid")"
+          echo "Smoke container $cid listening on 127.0.0.1:$port"
+
+          # 浅探针 /health 默认免鉴权；agy 冷启动较慢，整体轮询限时 180 秒
+          deadline=$((SECONDS + 180))
+          healthy=0
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            running="$(docker inspect -f '{{.State.Running}}' "$cid" 2>/dev/null || echo false)"
+            if [ "$running" != "true" ]; then
+              echo "Smoke container stopped before becoming healthy" >&2
+              exit 1
+            fi
+            code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:${port}/health" || true)"
+            if [ "$code" = "200" ]; then
+              healthy=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$healthy" != "1" ]; then
+            echo "Timed out waiting for /health HTTP 200" >&2
+            exit 1
+          fi
+
+          status_ok=0
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            running="$(docker inspect -f '{{.State.Running}}' "$cid" 2>/dev/null || echo false)"
+            if [ "$running" != "true" ]; then
+              echo "Smoke container stopped while checking ACP status" >&2
+              exit 1
+            fi
+            body="$(curl -s --max-time 20 -H "Authorization: Bearer $random_key" "http://127.0.0.1:${port}/api/proxy/acp/status" || true)"
+            if [ -n "$body" ] && printf '%s' "$body" | jq -e '.enabled == true and .logged_in == false and (.login_command | type == "string" and length > 0)' >/dev/null 2>&1; then
+              echo "ACP status check passed: $body"
+              status_ok=1
+              break
+            fi
+            sleep 3
+          done
+          if [ "$status_ok" != "1" ]; then
+            echo "Timed out waiting for unauthenticated ACP status response with login_command" >&2
+            exit 1
+          fi
+          test "$(docker inspect -f '{{.State.Running}}' "$cid")" = "true"
+          echo "Smoke test passed"
+
+      - name: Login to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push architecture image for manifest merge
+        shell: bash
+        env:
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          ARCH: ${{ matrix.arch }}
+          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          arch_tag="$IMAGE:sha-${SHORT_SHA}-${ARCH}"
+          docker tag "$IMAGE:build-$ARCH" "$arch_tag"
+          docker push "$arch_tag"
+
+  manifest:
+    name: Merge multi-arch manifest
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create and push multi-arch tags
+        shell: bash
+        env:
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          TAGS: ${{ needs.prepare.outputs.tags }}
+          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          tag_args=()
+          for t in $TAGS; do
+            tag_args+=(-t "$IMAGE:$t")
+          done
+          docker buildx imagetools create "${tag_args[@]}" \
+            "$IMAGE:sha-${SHORT_SHA}-amd64" \
+            "$IMAGE:sha-${SHORT_SHA}-arm64"
