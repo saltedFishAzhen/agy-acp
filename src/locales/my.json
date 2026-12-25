@@ -695,16 +695,6 @@
             "title": "Tetapan Proksi"
         },
         "proxy_pool": {
-            "sponsor": {
-                "badge": "အကြံပြုထားသော proxy မိတ်ဖက်",
-                "title_pre": "",
-                "title_highlight": "Static residential IP များ",
-                "title_post": " Antigravity အကောင့်များအတွက်",
-                "subtitle": "အကောင့်တစ်ခုလျှင် သီးသန့် IP တစ်ခု၊ HTTP / SOCKS5၊ traffic အကန့်အသတ်မရှိ၊ $4.90 မှစ",
-                "discount": "20% လျှော့",
-                "copy": "Promo code ကူးယူရန်",
-                "copied": "Promo code ကူးယူပြီးပါပြီ"
-            },
             "title": "Proxy Pool",
             "strategy_priority": "Priority",
             "strategy_round_robin": "Round Robin",
@@ -861,7 +851,6 @@
             "version": "Versi Aplikasi",
             "tech_stack": "Tumpukan Teknologi",
             "author": "Pengarang",
-            "wechat": "WeChat",
             "github": "GitHub",
             "view_code": "Lihat Kod",
             "copyright": "Hak Cipta © 2025-2026 Antigravity. Semua hak terpelihara.",
@@ -871,13 +860,6 @@
             "new_version_available": "Versi baharu {{version}} tersedia",
             "download_update": "Muat Turun",
             "update_check_failed": "Semakan kemas kini gagal",
-            "support_btn": "Sokong Pengarang",
-            "support_title": "Derma & Sokongan",
-            "support_desc": "Jika anda mendapati projek ini berguna, sila belanja saya kopi! Sokongan anda adalah motivasi terbesar untuk saya menyelenggara projek ini.",
-            "support_alipay": "Alipay",
-            "support_wechat": "WeChat Pay",
-            "support_buymeacoffee": "Buy Me a Coffee",
-            "telegram": "Telegram Channel",
             "brew_upgrade": "Update via Homebrew",
             "brew_upgrading": "Upgrading...",
             "brew_confirm_title": "Update via Homebrew",

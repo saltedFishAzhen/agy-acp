@@ -1,7 +1,7 @@
 ﻿# Antigravity Headless 一键安装脚本 (Windows 服务器)
 #
 # 用法：
-#   irm https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/scripts/install-headless.ps1 | iex
+#   irm https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-headless.ps1 | iex
 #
 # 本脚本只做：下载官方 headless 包 -> 校验 -> 解压 -> 放置 -> 打印启动说明。
 # 不注册系统服务、不写注册表。服务生命周期由使用者自行管理。
@@ -11,7 +11,7 @@
 #   -InstallDir   安装目录，默认 $env:LOCALAPPDATA\AntigravityServer
 #   -DryRun       只打印操作
 #   -AssetDir     本地资产目录（测试用），含 headless 包
-#   -Repo         仓库（默认 lbjlaq/Antigravity-Manager；fork 测试时可覆盖）
+#   -Repo         仓库（默认 saltedFishAzhen/agy-acp；fork 测试时可覆盖）
 #   -GithubMirror 下载镜像前缀（如 https://gh-proxy.org/），加速下载
 
 param(
@@ -19,7 +19,7 @@ param(
     [string]$InstallDir = "",
     [switch]$DryRun,
     [string]$AssetDir = "",
-    [string]$Repo = "lbjlaq/Antigravity-Manager",
+    [string]$Repo = "saltedFishAzhen/agy-acp",
     [string]$GithubMirror = ""
 )
 

@@ -697,16 +697,6 @@
             "title": "프록시 설정"
         },
         "proxy_pool": {
-            "sponsor": {
-                "badge": "추천 프록시 파트너",
-                "title_pre": "Antigravity 계정 전용 ",
-                "title_highlight": "고정 주거용 IP",
-                "title_post": "",
-                "subtitle": "계정마다 전용 IP 1개, HTTP / SOCKS5, 트래픽 무제한, $4.90부터",
-                "discount": "20% 할인",
-                "copy": "프로모 코드 복사",
-                "copied": "프로모 코드가 복사되었습니다"
-            },
             "title": "프록시 풀",
             "strategy_priority": "우선순위",
             "strategy_round_robin": "라운드 로빈",
@@ -877,8 +867,6 @@
             "version": "앱 버전",
             "tech_stack": "기술 스택",
             "author": "제작자",
-            "wechat": "WeChat",
-            "telegram": "Telegram 채널",
             "github": "GitHub",
             "view_code": "코드 보기",
             "copyright": "Copyright © 2025-2026 Antigravity. All rights reserved.",
@@ -904,12 +892,6 @@
             "brew_error_brew_already_latest": "이미 최신 버전이며 업그레이드가 필요하지 않습니다",
             "brew_error_brew_not_supported": "이 플랫폼에서는 Homebrew 업데이트를 지원하지 않습니다",
             "update_check_failed": "업데이트 확인 실패",
-            "support_btn": "저자 후원",
-            "support_title": "기부 및 후원",
-            "support_desc": "이 프로젝트가 도움이 되었다면 커피 한 잔 사주세요! 여러분의 후원은 프로젝트를 유지하는 데 큰 힘이 됩니다.",
-            "support_alipay": "알리페이",
-            "support_wechat": "위챗 페이",
-            "support_buymeacoffee": "Buy Me a Coffee 후원",
             "upgrade_now_btn": "지금 다운로드하여 자동 업데이트",
             "update_dialog_title": "새 버전을 사용할 수 있습니다",
             "update_confirm_desc": "새 버전이 감지되었습니다. 지금 업데이트를 다운로드하시겠습니까? 다운로드가 완료되면 앱이 자동으로 다시 시작됩니다.",

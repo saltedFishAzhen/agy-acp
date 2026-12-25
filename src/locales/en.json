@@ -839,16 +839,6 @@
             "title": "Proxy Settings"
         },
         "proxy_pool": {
-            "sponsor": {
-                "badge": "Recommended proxy partner",
-                "title_pre": "",
-                "title_highlight": "Static residential IPs",
-                "title_post": " for Antigravity accounts",
-                "subtitle": "One dedicated IP per account, HTTP / SOCKS5, unlimited traffic, from $4.90",
-                "discount": "20% off",
-                "copy": "Copy promo code",
-                "copied": "Promo code copied"
-            },
             "title": "Proxy Pool",
             "strategy_priority": "Priority",
             "strategy_round_robin": "Round Robin",
@@ -1026,8 +1016,6 @@
             "version": "App Version",
             "tech_stack": "Tech Stack",
             "author": "Author",
-            "wechat": "WeChat",
-            "telegram": "Telegram Channel",
             "github": "GitHub",
             "view_code": "View Code",
             "copyright": "Copyright © 2025-2026 Antigravity. All rights reserved.",
@@ -1062,12 +1050,6 @@
             "brew_switch_to_native": "Switch to In-App Online Update",
             "brew_switch_to_brew": "Switch to Homebrew Update",
             "update_check_failed": "Update check failed",
-            "support_btn": "Support Author",
-            "support_title": "Donation & Support",
-            "support_desc": "If you find this project helpful, feel free to buy me a coffee! Your support is the biggest motivation for me to maintain this project.",
-            "support_alipay": "Alipay",
-            "support_wechat": "WeChat Pay",
-            "support_buymeacoffee": "Buy Me a Coffee",
             "upgrade_now_btn": "Download & Auto Update",
             "update_dialog_title": "New Version Available",
             "update_confirm_desc": "A new version is available. Would you like to download and update now? The app will automatically restart once downloaded.",

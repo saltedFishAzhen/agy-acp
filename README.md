@@ -7,24 +7,17 @@
   <p>Manage accounts, route requests, and connect AI clients through one local gateway.</p>
 
   <p>
-    <a href="https://github.com/lbjlaq/Antigravity-Manager/releases">
-      <img src="https://img.shields.io/github/v/release/lbjlaq/Antigravity-Manager?color=blue&style=flat-square" alt="GitHub release">
+    <a href="https://github.com/saltedFishAzhen/agy-acp/releases">
+      <img src="https://img.shields.io/github/v/release/saltedFishAzhen/agy-acp?color=blue&style=flat-square" alt="GitHub release">
     </a>
-    <a href="https://github.com/lbjlaq/Antigravity-Manager">
-      <img src="https://img.shields.io/github/v/tag/lbjlaq/Antigravity-Manager?style=flat-square" alt="Latest version tag">
+    <a href="https://github.com/saltedFishAzhen/agy-acp">
+      <img src="https://img.shields.io/github/v/tag/saltedFishAzhen/agy-acp?style=flat-square" alt="Latest version tag">
     </a>
     <img src="https://img.shields.io/badge/Tauri-v2-orange?style=flat-square" alt="Tauri">
     <img src="https://img.shields.io/badge/Backend-Rust-red?style=flat-square" alt="Rust">
     <img src="https://img.shields.io/badge/Frontend-React-61DAFB?style=flat-square" alt="React">
-    <a href="https://github.com/sponsors/lbjlaq">
-      <img src="https://img.shields.io/github/sponsors/lbjlaq?style=flat-square&logo=githubsponsors&logoColor=white&color=ea4aaa&label=Sponsor" alt="GitHub Sponsors">
-    </a>
     <img src="https://img.shields.io/badge/License-CC--BY--NC--SA--4.0-lightgrey?style=flat-square" alt="License">
   </p>
-
-  <a href="https://trendshift.io/repositories/18224?utm_source=repository-badge&utm_medium=badge&utm_campaign=badge-repository-18224" target="_blank" rel="noopener noreferrer">
-    <img src="https://trendshift.io/api/badge/repositories/18224" alt="lbjlaq/Antigravity-Manager | Trendshift" width="250" height="55"/>
-  </a>
 
   <p>
     <a href="#what-it-does">What it does</a> •
@@ -46,42 +39,9 @@ Antigravity Tools is a desktop app for managing Antigravity accounts and a local
 
 Use an existing account pool with compatible OpenAI, Anthropic, Gemini, and agent clients. The gateway translates supported client requests into the upstream Antigravity/Gemini format and applies shared routing and safety rules before sending them upstream.
 
-**Get started:** [Download the latest stable release](https://github.com/lbjlaq/Antigravity-Manager/releases/latest) · [Try beta previews](https://github.com/lbjlaq/Antigravity-Manager/releases/tag/preview) · [Installation options](#installation)
+> Modified from [lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager) by Ctrler and [contributors](CHANGELOG_EN.md). This fork adds an [ACP upstream mode](docs/acp_upstream.md) that uses the official `agy acp`. Licensed under the same [CC BY-NC-SA 4.0](LICENSE).
 
-## 💖 Sponsors
-
-| Sponsor | Description |
-| :---: | :--- |
-| <img src="docs/images/packycode_logo.png" width="200" alt="PackyCode Logo"> | Thanks to **PackyCode** for sponsoring this project! PackyCode is a reliable and efficient API relay service provider, offering relays for various services such as Claude Code, Codex, and Gemini. PackyCode provides a special offer for users of this project: Register using [this link](https://www.packyapi.com/register?aff=Ctrler) and enter the **"Ctrler"** coupon code when topping up to enjoy a **10% discount**. |
-| <img src="docs/images/APIKEYFUN.png" width="200" alt="APIKEYFUN Logo"> | Thanks to **APIKEY.FUN** for sponsoring this project! APIKEY.FUN is a professional enterprise-grade AI relay station, dedicated to providing stable, efficient, and low-cost AI model API access services for enterprise and individual developers. The platform supports mainstream popular models such as Claude, OpenAI, and Gemini, with prices as low as 7% of the official original price. Register through [this exclusive link](https://apikey.fan/register?aff=AntManager) for this project to enjoy an exclusive offer of up to **permanent 5% off on top-ups**. |
-| <img src="docs/images/claudeapilogo.png" width="200" alt="Claude API Logo"> | Thanks to **Claude API** for supporting this project! claudeapi.com is a **Claude API** relay station built on **official and AWS channels**, focused exclusively on Claude, delivering high stability and low latency with full support for Claude Code. Exclusive offer: register via this [exclusive link](https://console.claudeapi.com/register?source=antigravity) to get **free trial credits — zero setup, get started instantly**; enjoy an extra **5% off** when you top up (Contact Support). |
-| <img src="docs/images/AICodeMirror.jpg" width="200" alt="AICodeMirror Logo"> | Thanks to **AICodeMirror** for sponsoring this project! AICodeMirror provides official high-stability relay services for Claude Code / Codex / Gemini CLI, supporting enterprise-grade concurrency, fast invoicing, and 24/7 dedicated technical support. Claude Code / Codex / Gemini official channels at 38% / 2% / 9% of original price, with extra discounts on top-ups! AICodeMirror offers special benefits for Antigravity-Manager users: register via [this link](https://aicodemirror.ai/register?invitecode=MV5XUM) to enjoy 20% off your first top-up, and enterprise customers can get up to 25% off! |
-| <a href="https://proxylane.dev/go/ag-gh"><img src="docs/images/proxylane_logo.png" width="200" alt="ProxyLane Logo"></a> | Thanks to **ProxyLane** for sponsoring this project! ProxyLane is the recommended proxy partner for the built-in **Proxy Pool**: dedicated static residential (ISP) IPs and rotating residential proxies over HTTP and SOCKS5, so every Antigravity account can run on its own home IP. Static IPs start at $4.90 per IP per month with unlimited traffic; pay by card, PayPal or USDT. Exclusive offer for Antigravity Tools users: register via [this link](https://proxylane.dev/go/ag-gh) and enter the **"ANTIGRAVITY20"** promo code to get **20% off**. Setup guide: [Proxy Pool: one static IP per account](#-proxy-pool-one-static-ip-per-account). |
-| <a href="https://apinebula.cc/ref/c7c5b7b4ec824ed8"><img src="docs/images/apinebula_logo.png" width="200" alt="APINEBULA Logo"></a> | Thanks to **APINEBULA** for sponsoring this project! APINEBULA is an enterprise-grade AI aggregation platform under Yinhe Video, backed by major platform resources to provide stable, cost-effective LLM API access for developers, teams, and enterprises. It aggregates flagship models including Claude, GPT, and Gemini through a single API endpoint, with pricing as low as 6% of official rates, supporting enterprise-grade high concurrency, formal contracts, corporate bank transfers, and invoicing. Register via [this link](https://apinebula.cc/ref/c7c5b7b4ec824ed8) and enter the **"ATOOLS"** promo code when topping up to enjoy a **10% discount**! |
-
-### ☕ Support
-
-If you find this project helpful, feel free to support ongoing development via [GitHub Sponsors](https://github.com/sponsors/lbjlaq) or Buy Me a Coffee! Want your GitHub avatar or logo featured in this README? Choose the **README Backer ($25/mo)** or **Silver Sponsor ($150/mo)** tier on GitHub Sponsors.
-
-<p align="center">
-  <a href="https://github.com/sponsors/lbjlaq" target="_blank" rel="noopener noreferrer">
-    <img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="GitHub Sponsors" height="48" />
-  </a>
-  &nbsp;&nbsp;
-  <a href="https://www.buymeacoffee.com/Ctrler" target="_blank" rel="noopener noreferrer">
-    <img src="https://cdn.buymeacoffee.com/buttons/v2/default-green.png" alt="Buy Me A Coffee" height="48" />
-  </a>
-</p>
-
-| Alipay | WeChat Pay | Buy Me a Coffee |
-| :---: | :---: | :---: |
-| ![Alipay](./docs/images/donate_alipay.png) | ![WeChat](./docs/images/donate_wechat.png) | ![Coffee](./docs/images/donate_coffee.png) |
-
-## 🚀 Recommended Projects
-
-If you like this project, you might also be interested in:
-
-*   **[Antigravity-Tools-LS](https://github.com/lbjlaq/Antigravity-Tools-LS)**: A Language Server Protocol (LSP) designed for AI protocols, providing you with smarter code completion, diagnostics, and protocol debugging experiences.
+**Get started:** [Download the latest stable release](https://github.com/saltedFishAzhen/agy-acp/releases/latest) · [Installation options](#installation)
 
 ## What it does
 
@@ -136,24 +96,24 @@ Automatically detects your OS, architecture, and package manager — one command
 
 **Linux / macOS:**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/install.sh | bash
 ```
 
 **Windows (PowerShell):**
 ```powershell
-irm https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/install.ps1 | iex
 ```
 
 > **Supported formats**: Linux (`.deb` / `.rpm` / `.AppImage`) | macOS (`.dmg`) | Windows (NSIS `.exe`)
 >
-> **Advanced usage**: Install a specific version `curl -fsSL https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/install.sh | bash -s -- --version 4.6.8`, dry-run mode `curl -fsSL https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/install.sh | bash -s -- --dry-run`
+> **Advanced usage**: Install a specific version `curl -fsSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/install.sh | bash -s -- --version 4.6.8`, dry-run mode `curl -fsSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/install.sh | bash -s -- --dry-run`
 
 #### macOS - Homebrew
 If you have [Homebrew](https://brew.sh/) installed, you can also install via:
 
 ```bash
 # 1. Tap the repository
-brew tap lbjlaq/antigravity-manager https://github.com/lbjlaq/Antigravity-Manager
+brew tap saltedfishazhen/agy-acp https://github.com/saltedFishAzhen/agy-acp
 
 # 2. Install the app
 brew install --cask antigravity-tools
@@ -164,12 +124,12 @@ You can choose to install via the one-click script or Homebrew:
 
 **Option 1: One-click script (Recommended)**
 ```bash
-curl -sSL https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/deploy/arch/install.sh | bash
+curl -sSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/deploy/arch/install.sh | bash
 ```
 
 **Option 2: via Homebrew** (If you have [Linuxbrew](https://sh.brew.sh/) installed)
 ```bash
-brew tap lbjlaq/antigravity-manager https://github.com/lbjlaq/Antigravity-Manager
+brew tap saltedfishazhen/agy-acp https://github.com/saltedFishAzhen/agy-acp
 brew install --cask antigravity-tools
 ```
 
@@ -177,7 +137,7 @@ brew install --cask antigravity-tools
 The AppImage will be automatically symlinked to your binary path with executable permissions.
 
 ### Option B: Manual Download
-Download from [GitHub Releases](https://github.com/lbjlaq/Antigravity-Manager/releases):
+Download from [GitHub Releases](https://github.com/saltedFishAzhen/agy-acp/releases):
 *   **macOS**: `.dmg` (Universal, Apple Silicon & Intel)
 *   **Windows**: `.msi` or portable `.zip`
 *   **Linux**: `.deb` or `AppImage`
@@ -196,7 +156,7 @@ docker run -d --name antigravity-manager \
   -e WEB_PASSWORD=your-login-password \
   -e ABV_MAX_BODY_SIZE=104857600 \
   -v ~/.antigravity_tools:/root/.antigravity_tools \
-  lbjlaq/antigravity-manager:latest
+  ghcr.io/saltedfishazhen/agy-acp:latest
 
 # Forgot keys? Run `docker logs antigravity-manager` or `grep -E '"api_key"|"admin_password"' ~/.antigravity_tools/gui_config.json`
 ```
@@ -206,7 +166,7 @@ For Android users and lightweight self-hosting (e.g. running alongside SillyTave
 
 ```bash
 # One-line installer for Termux ($PREFIX/bin/antigravity-server)
-curl -sSL https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/scripts/install-termux.sh | bash
+curl -sSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-termux.sh | bash
 
 # Run mode 1: Standard server (allows browser access to Web UI for dashboard management)
 antigravity-server
@@ -221,12 +181,12 @@ For dedicated servers, each release publishes standalone headless archives conta
 
 ```bash
 # Linux (x86_64 / aarch64 auto-detected)
-curl -fsSL https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/scripts/install-headless.sh | bash
+curl -fsSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-headless.sh | bash
 ```
 
 ```powershell
 # Windows x64 (PowerShell)
-irm https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/scripts/install-headless.ps1 | iex
+irm https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-headless.ps1 | iex
 ```
 
 #### Installer parameters
@@ -238,7 +198,7 @@ irm https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/scripts/in
 | `INSTALL_DIR` | **Installation directory** where `antigravity-server` and `dist/` are placed | `$HOME/.local/antigravity-server` |
 | `VERSION` | Release version to install (e.g. `5.0.4`, with or without `v`) | latest release |
 | `DRY_RUN` | Set to `1` to print actions without executing | `0` |
-| `REPO` | Source repository (override for forks) | `lbjlaq/Antigravity-Manager` |
+| `REPO` | Source repository (override for forks) | `saltedFishAzhen/agy-acp` |
 | `GITHUB_MIRROR` | Download proxy prefix, e.g. `https://gh-proxy.org/` | direct GitHub |
 | `ASSET_DIR` | Local asset directory for offline testing (skips download) | unset |
 
@@ -247,7 +207,7 @@ irm https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/scripts/in
 Example — custom install path and a specific version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/scripts/install-headless.sh \
+curl -fsSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-headless.sh \
   | INSTALL_DIR=/opt/antigravity-server VERSION=5.0.4 bash
 ```
 
@@ -258,14 +218,14 @@ curl -fsSL https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/scr
 | `-InstallDir` | **Installation directory** where `antigravity-server.exe` and `dist\` are placed | `$env:LOCALAPPDATA\AntigravityServer` |
 | `-Version` | Release version to install (e.g. `5.0.4`) | latest release |
 | `-DryRun` | Print actions without executing | off |
-| `-Repo` | Source repository (override for forks) | `lbjlaq/Antigravity-Manager` |
+| `-Repo` | Source repository (override for forks) | `saltedFishAzhen/agy-acp` |
 | `-GithubMirror` | Download proxy prefix, e.g. `https://gh-proxy.org/` | direct GitHub |
 | `-AssetDir` | Local asset directory for offline testing | unset |
 
 The `irm ... | iex` pipe form cannot pass parameters. To specify a version or install path, invoke the script as a scriptblock:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/scripts/install-headless.ps1))) -InstallDir "$env:LOCALAPPDATA\AntigravityServer" -Version 5.0.4
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-headless.ps1))) -InstallDir "$env:LOCALAPPDATA\AntigravityServer" -Version 5.0.4
 ```
 
 Both installers place the binary and `dist/` as siblings under the install directory. The layout is:
@@ -292,22 +252,7 @@ ABV_API_KEY='your-key' ./antigravity-server -p 8045
 > These installers only download and unpack files; they do **not** register any system service. Use systemd / NSSM / Task Scheduler for process management.
 
 > [!TIP]
-> **🧪 Pulling Beta / Preview Images**:
-> To test the latest Beta pre-release features, specify the corresponding Beta version tag (pre-releases are published independently and will never overwrite the `latest` stable tag):
-> ```bash
-> # Pull a specific Beta pre-release version (check Docker Hub for all tags)
-> docker pull lbjlaq/antigravity-manager:v4.8.2-beta.0
-> 
-> # Run Beta container
-> docker run -d --name antigravity-manager-beta \
->   -p 8045:8045 \
->   -e API_KEY=sk-your-api-key \
->   -e WEB_PASSWORD=your-login-password \
->   -e ABV_MAX_BODY_SIZE=104857600 \
->   -v ~/.antigravity_tools:/root/.antigravity_tools \
->   lbjlaq/antigravity-manager:v4.8.2-beta.0
-> ```
-> View all published Beta tags on [Docker Hub Tags](https://hub.docker.com/r/lbjlaq/antigravity-manager/tags). If you wish to run the unreleased bleeding-edge `beta` branch directly, build locally: `docker build -t lbjlaq/antigravity-manager:beta -f docker/Dockerfile .`.
+> `latest` moves with each new tag. To pin a version, use its tag, for example `docker pull ghcr.io/saltedfishazhen/agy-acp:v5.0.8-acp.1`.
 
 #### 🔐 Authentication Scenarios
 *   **Scenario A: Only `API_KEY` is set**

@@ -2,7 +2,7 @@
 # Antigravity Headless 一键安装脚本 (Linux 服务器)
 #
 # 用法（在线安装）：
-#   curl -fsSL https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/scripts/install-headless.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-headless.sh | bash
 #
 # 本脚本只做：下载官方 headless 包 -> 校验 -> 解压 -> 放置到安装目录 -> 打印启动说明。
 # 不注册系统服务、不修改系统配置。服务生命周期由使用者自行管理。
@@ -12,11 +12,11 @@
 #   INSTALL_DIR   安装目录，默认 $HOME/.local/antigravity-server
 #   DRY_RUN       设为 1 时只打印将要执行的操作
 #   ASSET_DIR     本地资产目录（测试用），含 headless 包，设置后跳过网络下载
-#   REPO          仓库（默认 lbjlaq/Antigravity-Manager；fork 测试时可覆盖）
+#   REPO          仓库（默认 saltedFishAzhen/agy-acp；fork 测试时可覆盖）
 #   GITHUB_MIRROR 下载镜像前缀（如 https://gh-proxy.org/），加速 GitHub 下载
 set -euo pipefail
 
-REPO="${REPO:-lbjlaq/Antigravity-Manager}"
+REPO="${REPO:-saltedFishAzhen/agy-acp}"
 GITHUB_API="${GITHUB_API:-https://api.github.com/repos/${REPO}/releases}"
 SCRIPT_VERSION="1.0.0"
 
@@ -61,7 +61,7 @@ Antigravity Headless 安装脚本 (Linux) v${SCRIPT_VERSION}
   INSTALL_DIR   安装目录（默认 \$HOME/.local/antigravity-server）
   DRY_RUN=1     只打印操作，不实际执行
   ASSET_DIR     本地资产目录（测试用，跳过网络）
-  REPO          仓库（默认 lbjlaq/Antigravity-Manager）
+  REPO          仓库（默认 saltedFishAzhen/agy-acp）
   GITHUB_MIRROR 下载镜像前缀（如 https://gh-proxy.org/），加速下载
 
 说明：本脚本只下载/校验/解压/放置文件并打印启动说明，不注册任何系统服务。

@@ -55,29 +55,13 @@ docker run -d \
   -e WEB_PASSWORD=your-login-password \
   -e ABV_MAX_BODY_SIZE=104857600 \
   -v ~/.antigravity_tools:/root/.antigravity_tools \
-  lbjlaq/antigravity-manager:latest
+  ghcr.io/saltedfishazhen/agy-acp:latest
 ```
 
 > [!TIP]
 > **提示**：鏡像 ENTRYPOINT 已內置 `tini`；`docker run --init` 與 compose 的 `init: true` 屬於額外保險，可同時保留，不會衝突。
 
-> **🧪 體驗 Beta / 預覽版鏡像**：
-> 若需使用最新的 Beta 預發布特性，請拉取對應的 Beta 版本 Tag（預發布版本獨立構建發布，不會覆蓋 `latest` 穩定版標籤）：
-> ```bash
-> # 拉取指定 Beta 預發布版本
-> docker pull lbjlaq/antigravity-manager:v4.8.2-beta.0
-> 
-> # 運行 Beta 容器 (推薦加 --init)
-> docker run -d --name antigravity-manager-beta \
->   --init \
->   -p 8045:8045 \
->   -e API_KEY=your-api-key \
->   -e WEB_PASSWORD=your-login-password \
->   -e ABV_MAX_BODY_SIZE=104857600 \
->   -v ~/.antigravity_tools:/root/.antigravity_tools \
->   lbjlaq/antigravity-manager:v4.8.2-beta.0
-> ```
-> 完整版本標籤請查看 [Docker Hub Tags](https://hub.docker.com/r/lbjlaq/antigravity-manager/tags)。若需直接運行未發版 Tag 的當前最新 `beta` 分支源碼，可在本地構建：`docker build -t lbjlaq/antigravity-manager:beta -f docker/Dockerfile .`。
+> `latest` 會隨新標籤更新。需要固定版本時，指定版本標籤，例如 `docker pull ghcr.io/saltedfishazhen/agy-acp:v5.0.8-acp.1`。
 
 #### 🔐 鑒權邏輯 (Security Scenarios)
 *   **場景 A：僅設置了 `API_KEY`**
@@ -173,16 +157,6 @@ docker compose -f docker-compose.yml -f docker-compose.local-usage.example.yml u
 ## 🌐 訪問位址
 *   **管理界面**: [http://localhost:8045](http://localhost:8045)
 *   **API Base**: [http://localhost:8045/v1](http://localhost:8045/v1)
-
-## 📦 Docker Hub 分發 (推薦)
-若要推送至你的倉庫：
-```bash
-# 打上版本標籤並推送
-docker tag antigravity-manager:latest lbjlaq/antigravity-manager:latest
-docker tag antigravity-manager:latest lbjlaq/antigravity-manager:4.3.0
-docker push lbjlaq/antigravity-manager:latest
-docker push lbjlaq/antigravity-manager:4.3.0
-```
 
 ## 🤖 ACP 上游模式（agy acp，單賬號）
 

@@ -2,7 +2,7 @@
 # Antigravity Headless Server Installer for Termux (Android ARM64)
 set -e
 
-REPO="lbjlaq/Antigravity-Manager"
+REPO="saltedFishAzhen/agy-acp"
 TARGET_DIR="${PREFIX:-/data/data/com.termux/files/usr}/bin"
 CONFIG_DIR="${HOME}/.config/antigravity"
 

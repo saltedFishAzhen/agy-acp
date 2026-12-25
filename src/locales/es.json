@@ -697,16 +697,6 @@
             "title": "Configuración de Proxy"
         },
         "proxy_pool": {
-            "sponsor": {
-                "badge": "Socio de proxies recomendado",
-                "title_pre": "",
-                "title_highlight": "IPs residenciales estáticas",
-                "title_post": " para cuentas de Antigravity",
-                "subtitle": "Una IP dedicada por cuenta, HTTP / SOCKS5, tráfico ilimitado, desde $4.90",
-                "discount": "20% de descuento",
-                "copy": "Copiar código promocional",
-                "copied": "Código promocional copiado"
-            },
             "title": "Grupo de proxies",
             "strategy_priority": "Prioridad",
             "strategy_round_robin": "Round Robin",
@@ -877,8 +867,6 @@
             "version": "Versión de la App",
             "tech_stack": "Stack Tecnológico",
             "author": "Autor",
-            "wechat": "WeChat",
-            "telegram": "Canal de Telegram",
             "github": "GitHub",
             "view_code": "Ver Código",
             "copyright": "Copyright © 2025-2026 Antigravity. Todos los derechos reservados.",
@@ -904,12 +892,6 @@
             "brew_error_brew_already_latest": "Ya está actualizado, no se requiere actualización",
             "brew_error_brew_not_supported": "La actualización mediante Homebrew no es compatible con esta plataforma",
             "update_check_failed": "Error al verificar actualizaciones",
-            "support_btn": "Apoyar al Autor",
-            "support_title": "Donación y Apoyo",
-            "support_desc": "Si encuentras útil este proyecto, ¡siéntete libre de invitarme un café! Tu apoyo es la mayor motivación para mantener este proyecto.",
-            "support_alipay": "Alipay",
-            "support_wechat": "WeChat Pay",
-            "support_buymeacoffee": "Buy Me a Coffee",
             "upgrade_now_btn": "Download & Auto Update",
             "update_dialog_title": "New Version Available",
             "update_confirm_desc": "A new version is available. Would you like to download and update now? The app will automatically restart once downloaded.",

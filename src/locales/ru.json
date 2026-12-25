@@ -697,16 +697,6 @@
             "title": "Настройки прокси"
         },
         "proxy_pool": {
-            "sponsor": {
-                "badge": "Рекомендуемый прокси-партнёр",
-                "title_pre": "",
-                "title_highlight": "Статические резидентские IP",
-                "title_post": " для аккаунтов Antigravity",
-                "subtitle": "Отдельный IP на каждый аккаунт, HTTP / SOCKS5, безлимитный трафик, от $4.90",
-                "discount": "−20%",
-                "copy": "Скопировать промокод",
-                "copied": "Промокод скопирован"
-            },
             "title": "Proxy Pool",
             "strategy_priority": "Priority",
             "strategy_round_robin": "Round Robin",
@@ -877,8 +867,6 @@
             "version": "Версия приложения",
             "tech_stack": "Технологический стек",
             "author": "Автор",
-            "wechat": "WeChat",
-            "telegram": "Канал Telegram",
             "github": "GitHub",
             "view_code": "Просмотреть код",
             "copyright": "Copyright © 2025-2026 Antigravity. Все права защищены.",
@@ -904,12 +892,6 @@
             "brew_error_brew_already_latest": "Уже установлена последняя версия, обновление не требуется",
             "brew_error_brew_not_supported": "Обновление через Homebrew не поддерживается на этой платформе",
             "update_check_failed": "Не удалось проверить обновления",
-            "support_btn": "Поддержать автора",
-            "support_title": "Донат и поддержка",
-            "support_desc": "Если вы считаете этот проект полезным, не стесняйтесь купить мне кофе! Ваша поддержка — главная мотивация для меня поддерживать этот проект.",
-            "support_alipay": "Alipay",
-            "support_wechat": "WeChat Pay",
-            "support_buymeacoffee": "Buy Me a Coffee",
             "upgrade_now_btn": "Download & Auto Update",
             "update_dialog_title": "New Version Available",
             "update_confirm_desc": "A new version is available. Would you like to download and update now? The app will automatically restart once downloaded.",

@@ -681,16 +681,6 @@
             "title": "Proxy Ayarları"
         },
         "proxy_pool": {
-            "sponsor": {
-                "badge": "Önerilen proxy ortağı",
-                "title_pre": "Antigravity hesapları için ",
-                "title_highlight": "statik konut IP’leri",
-                "title_post": "",
-                "subtitle": "Her hesaba özel bir IP, HTTP / SOCKS5, sınırsız trafik, $4.90’dan başlayan fiyatlarla",
-                "discount": "%20 indirim",
-                "copy": "Promosyon kodunu kopyala",
-                "copied": "Promosyon kodu kopyalandı"
-            },
             "title": "Proxy Pool",
             "strategy_priority": "Priority",
             "strategy_round_robin": "Round Robin",
@@ -847,7 +837,6 @@
             "version": "Uygulama Sürümü",
             "tech_stack": "Teknoloji Yığını",
             "author": "Yazar",
-            "wechat": "WeChat",
             "github": "GitHub",
             "view_code": "Kodu Görüntüle",
             "copyright": "Telif Hakkı © 2025-2026 Antigravity. Tüm hakları saklıdır.",
@@ -857,13 +846,6 @@
             "new_version_available": "Yeni sürüm {{version}} mevcut",
             "download_update": "İndir",
             "update_check_failed": "Güncelleme kontrolü başarısız",
-            "support_btn": "Yazarı Destekle",
-            "support_title": "Bağış ve Destek",
-            "support_desc": "Bu projeyi yararlı buluyorsanız, yazara bir kahve ısmarlayabilirsiniz! Desteğiniz, bu projeyi sürdürmek için en büyük motivasyon kaynağımdır.",
-            "support_alipay": "Alipay",
-            "support_wechat": "WeChat Pay",
-            "support_buymeacoffee": "Buy Me a Coffee",
-            "telegram": "Telegram Channel",
             "brew_upgrade": "Update via Homebrew",
             "brew_upgrading": "Upgrading...",
             "brew_confirm_title": "Update via Homebrew",

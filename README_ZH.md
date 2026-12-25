@@ -7,24 +7,17 @@
   <p>集中管理账号、路由请求，并通过本地网关连接 AI 客户端。</p>
 
   <p>
-    <a href="https://github.com/lbjlaq/Antigravity-Manager/releases">
-      <img src="https://img.shields.io/github/v/release/lbjlaq/Antigravity-Manager?color=blue&style=flat-square" alt="GitHub release">
+    <a href="https://github.com/saltedFishAzhen/agy-acp/releases">
+      <img src="https://img.shields.io/github/v/release/saltedFishAzhen/agy-acp?color=blue&style=flat-square" alt="GitHub release">
     </a>
-    <a href="https://github.com/lbjlaq/Antigravity-Manager">
-      <img src="https://img.shields.io/github/v/tag/lbjlaq/Antigravity-Manager?style=flat-square" alt="Version">
+    <a href="https://github.com/saltedFishAzhen/agy-acp">
+      <img src="https://img.shields.io/github/v/tag/saltedFishAzhen/agy-acp?style=flat-square" alt="Version">
     </a>
     <img src="https://img.shields.io/badge/Tauri-v2-orange?style=flat-square" alt="Tauri">
     <img src="https://img.shields.io/badge/Backend-Rust-red?style=flat-square" alt="Rust">
     <img src="https://img.shields.io/badge/Frontend-React-61DAFB?style=flat-square" alt="React">
-    <a href="https://github.com/sponsors/lbjlaq">
-      <img src="https://img.shields.io/github/sponsors/lbjlaq?style=flat-square&logo=githubsponsors&logoColor=white&color=ea4aaa&label=Sponsor" alt="GitHub Sponsors">
-    </a>
     <img src="https://img.shields.io/badge/License-CC--BY--NC--SA--4.0-lightgrey?style=flat-square" alt="License">
   </p>
-
-  <a href="https://trendshift.io/repositories/18224?utm_source=repository-badge&utm_medium=badge&utm_campaign=badge-repository-18224" target="_blank" rel="noopener noreferrer">
-    <img src="https://trendshift.io/api/badge/repositories/18224" alt="lbjlaq/Antigravity-Manager | Trendshift" width="250" height="55"/>
-  </a>
 
   <p>
     <a href="#功能简介">功能简介</a> •
@@ -46,42 +39,9 @@ Antigravity Tools 是一款桌面应用，用于管理 Antigravity 账号；它�
 
 网关接收兼容的 OpenAI、Anthropic、Gemini 和智能体客户端请求，将支持的请求转换为 Antigravity/Gemini 上游格式，并通过共享的路由与安全处理流程发送。
 
-**快速开始：**[下载最新正式版](https://github.com/lbjlaq/Antigravity-Manager/releases/latest) · [体验 Beta 预览版](https://github.com/lbjlaq/Antigravity-Manager/releases/tag/preview) · [查看安装方式](#安装指南)
+> 本项目基于 [lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager)（作者 Ctrler 及[贡献者](CHANGELOG.md)）修改，新增了通过官方 `agy acp` 调用的 [ACP 上游模式](docs/acp_upstream.md)，沿用 [CC BY-NC-SA 4.0](LICENSE) 许可。
 
-## 💖 赞助商 (Sponsors)
-
-| 赞助商 (Sponsor) | 简介 (Description) |
-| :---: | :--- |
-| <img src="docs/images/packycode_logo.png" width="200" alt="PackyCode Logo"> | 感谢 **PackyCode** 对本项目的赞助！PackyCode 是一家可靠高效的 API 中转服务商，提供 Claude Code、Codex、Gemini 等多种服务的中转。PackyCode 为本项目的用户提供了特别优惠：使用[此链接](https://www.packyapi.com/register?aff=Ctrler)注册，并在充值时输入 **“Ctrler”** 优惠码即可享受 **九折优惠**。 |
-| <img src="docs/images/APIKEYFUN.png" width="200" alt="APIKEYFUN Logo"> | 感谢 APIKEY.FUN 赞助本项目！APIKEY.FUN 是一家专业的企业级 AI 中转站，致力于为企业和个人开发者提供稳定、高效、低成本的 AI 模型 API 接入服务。平台支持 Claude、OpenAI、Gemini 等主流热门模型，价格低至官方原价的 7%。通过本项目[专属链接](https://apikey.fan/register?aff=AntManager)注册，还可享受最高 **充值永久 95 折** 专属优惠。 |
-| <img src="docs/images/claudeapilogo.png" width="200" alt="Claude API Logo"> | 感谢 **Claude API** 对本项目的支持！claudeapi.com 是一家走**官方与 AWS 渠道**接入的 **Claude API** 中转站，专注 Claude，主打高稳定、低延迟，完整支持 Claude Code。为本项目用户提供专属福利：通过[专属链接](https://console.claudeapi.com/register?source=antigravity)注册即送**免费测试额度，零门槛跑通**；充值再享 **95 折**专属优惠（联系客服）。 |
-| <img src="docs/images/AICodeMirror.jpg" width="200" alt="AICodeMirror Logo"> | 感谢 AICodeMirror 赞助了本项目！AICodeMirror 提供 Claude Code / Codex / Gemini CLI 官方高稳定中转服务，支持企业级高并发、极速开票、7×24 专属技术支持。 Claude Code / Codex / Gemini 官方渠道低至 3.8 / 0.2 / 0.9 折，充值更有折上折！AICodeMirror 为 Antigravity-Manager 的用户提供了特别福利，通过[此链接](https://aicodemirror.ai/register?invitecode=MV5XUM)注册的用户，可享受首充8折，企业客户最高可享 7.5 折！ |
-| <a href="https://proxylane.dev/go/ag-gh-zh"><img src="docs/images/proxylane_logo.png" width="200" alt="ProxyLane Logo"></a> | 感谢 **ProxyLane** 对本项目的赞助！ProxyLane 是内置 **代理池** 的推荐代理合作伙伴：提供独享静态住宅（ISP）IP 和动态住宅代理，支持 HTTP 与 SOCKS5，让每个 Antigravity 账号都用上自己的住宅 IP。静态 IP 每个每月 $4.90 起，不限流量，支持银行卡、PayPal 和 USDT 付款。Antigravity Tools 用户专属优惠：通过[此链接](https://proxylane.dev/go/ag-gh-zh)注册，下单时输入 **“ANTIGRAVITY20”** 优惠码即可享受 **8 折**。配置教程：[代理池：一个账号一个静态 IP](#-代理池一个账号一个静态-ip)。 |
-| <a href="https://apinebula.cc/ref/c7c5b7b4ec824ed8"><img src="docs/images/apinebula_logo.png" width="200" alt="APINEBULA Logo"></a> | 感谢 **APINEBULA** 赞助本项目！APINEBULA 是银河录像局旗下的企业级 AI 聚合平台，背靠大平台资源，面向开发者、团队与企业用户提供稳定、高性价比的大模型 API 接入服务。平台聚合 Claude、GPT、Gemini 等主流满血模型，一个接口，接入全球顶尖 AI 大模型，各大模型价格低至 0.6 折起，支持企业级高并发、正式合同、对公打款与开票服务！使用[此链接](https://apinebula.cc/ref/c7c5b7b4ec824ed8)注册并在充值时填写 **“ATOOLS”** 优惠码可享**九折优惠**！ |
-
-### ☕ 支持项目 (Support)
-
-如果您觉得本项目对您有所帮助，欢迎通过 [GitHub Sponsors](https://github.com/sponsors/lbjlaq) 或扫码打赏支持作者！希望将您的个人头像或品牌 Logo 展示在本项目 README？欢迎在 GitHub Sponsors 选择 **README Backer（$25/月）** 或 **Silver Sponsor（$150/月）** 档位。
-
-<p align="center">
-  <a href="https://github.com/sponsors/lbjlaq" target="_blank" rel="noopener noreferrer">
-    <img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="GitHub Sponsors" height="48" />
-  </a>
-  &nbsp;&nbsp;
-  <a href="https://www.buymeacoffee.com/Ctrler" target="_blank" rel="noopener noreferrer">
-    <img src="https://cdn.buymeacoffee.com/buttons/v2/default-green.png" alt="请我喝杯咖啡" height="48" />
-  </a>
-</p>
-
-| 支付宝 (Alipay) | 微信支付 (WeChat) | Buy Me a Coffee |
-| :---: | :---: | :---: |
-| ![Alipay](./docs/images/donate_alipay.png) | ![WeChat](./docs/images/donate_wechat.png) | ![Coffee](./docs/images/donate_coffee.png) |
-
-## 🚀 推荐项目 (Recommended Projects)
-
-如果您喜欢本项目，可能也会对以下项目感兴趣：
-
-*   **[Antigravity-Tools-LS](https://github.com/lbjlaq/Antigravity-Tools-LS)**: 专为 AI 协议设计的语言服务器 (LSP)，为您提供更智能的代码补全、诊断和协议调试体验。
+**快速开始：**[下载最新正式版](https://github.com/saltedFishAzhen/agy-acp/releases/latest) · [查看安装方式](#安装指南)
 
 ## 功能简介
 
@@ -136,24 +96,24 @@ graph TD
 
 **Linux / macOS:**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/install.sh | bash
 ```
 
 **Windows (PowerShell):**
 ```powershell
-irm https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/install.ps1 | iex
 ```
 
 > **支持的格式**: Linux (`.deb` / `.rpm` / `.AppImage`) | macOS (`.dmg`) | Windows (NSIS `.exe`)
 >
-> **高级用法**: 安装指定版本 `curl -fsSL https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/install.sh | bash -s -- --version 4.6.8`，预览模式 `curl -fsSL https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/install.sh | bash -s -- --dry-run`
+> **高级用法**: 安装指定版本 `curl -fsSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/install.sh | bash -s -- --version 4.6.8`，预览模式 `curl -fsSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/install.sh | bash -s -- --dry-run`
 
 #### macOS - Homebrew
 如果您已安装 [Homebrew](https://brew.sh/)，也可以通过以下命令安装：
 
 ```bash
 # 1. 订阅本仓库的 Tap
-brew tap lbjlaq/antigravity-manager https://github.com/lbjlaq/Antigravity-Manager
+brew tap saltedfishazhen/agy-acp https://github.com/saltedFishAzhen/agy-acp
 
 # 2. 安装应用
 brew install --cask antigravity-tools
@@ -164,12 +124,12 @@ brew install --cask antigravity-tools
 
 **方式 1：一键安装脚本 (推荐)**
 ```bash
-curl -sSL https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/deploy/arch/install.sh | bash
+curl -sSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/deploy/arch/install.sh | bash
 ```
 
 **方式 2：通过 Homebrew** (如果您已安装 [Linuxbrew](https://sh.brew.sh/))
 ```bash
-brew tap lbjlaq/antigravity-manager https://github.com/lbjlaq/Antigravity-Manager
+brew tap saltedfishazhen/agy-acp https://github.com/saltedFishAzhen/agy-acp
 brew install --cask antigravity-tools
 ```
 
@@ -177,7 +137,7 @@ brew install --cask antigravity-tools
 安装后会自动将 AppImage 添加到二进制路径并配置可执行权限。
 
 ### 选项 B: 手动下载
-前往 [GitHub Releases](https://github.com/lbjlaq/Antigravity-Manager/releases) 下载对应系统的包：
+前往 [GitHub Releases](https://github.com/saltedFishAzhen/agy-acp/releases) 下载对应系统的包：
 *   **macOS**: `.dmg` (支持 Apple Silicon & Intel)
 *   **Windows**: `.msi` 或 便携版 `.zip`
 *   **Linux**: `.deb` 或 `AppImage`
@@ -196,7 +156,7 @@ docker run -d --name antigravity-manager \
   -e WEB_PASSWORD=your-login-password \
   -e ABV_MAX_BODY_SIZE=104857600 \
   -v ~/.antigravity_tools:/root/.antigravity_tools \
-  lbjlaq/antigravity-manager:latest
+  ghcr.io/saltedfishazhen/agy-acp:latest
 
 # 忘记密钥？执行 docker logs antigravity-manager 或 grep -E '"api_key"|"admin_password"' ~/.antigravity_tools/gui_config.json
 ```
@@ -206,7 +166,7 @@ docker run -d --name antigravity-manager \
 
 ```bash
 # 一键安装至 Termux ($PREFIX/bin/antigravity-server)
-curl -sSL https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/scripts/install-termux.sh | bash
+curl -sSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-termux.sh | bash
 
 # 运行方式 1: 标准启动（支持手机浏览器访问 Web UI 进行可视化管理）
 antigravity-server
@@ -220,12 +180,12 @@ antigravity-server --no-web
 
 ```bash
 # Linux（自动识别 x86_64 / aarch64）
-curl -fsSL https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/scripts/install-headless.sh | bash
+curl -fsSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-headless.sh | bash
 ```
 
 ```powershell
 # Windows x64 (PowerShell)
-irm https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/scripts/install-headless.ps1 | iex
+irm https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-headless.ps1 | iex
 ```
 
 #### 安装脚本参数
@@ -237,7 +197,7 @@ irm https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/scripts/in
 | `INSTALL_DIR` | **安装目录**，`antigravity-server` 与 `dist/` 放置于此 | `$HOME/.local/antigravity-server` |
 | `VERSION` | 要安装的版本（如 `5.0.4`，带不带 `v` 均可） | 最新 release |
 | `DRY_RUN` | 设为 `1` 时只打印操作、不实际执行 | `0` |
-| `REPO` | 源仓库（fork 时可覆盖） | `lbjlaq/Antigravity-Manager` |
+| `REPO` | 源仓库（fork 时可覆盖） | `saltedFishAzhen/agy-acp` |
 | `GITHUB_MIRROR` | 下载代理前缀，如 `https://gh-proxy.org/` | 直连 GitHub |
 | `ASSET_DIR` | 本地资产目录（离线测试用，跳过下载） | 空 |
 
@@ -246,7 +206,7 @@ irm https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/scripts/in
 示例——自定义安装路径与指定版本：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/scripts/install-headless.sh \
+curl -fsSL https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-headless.sh \
   | INSTALL_DIR=/opt/antigravity-server VERSION=5.0.4 bash
 ```
 
@@ -257,14 +217,14 @@ curl -fsSL https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/scr
 | `-InstallDir` | **安装目录**，`antigravity-server.exe` 与 `dist\` 放置于此 | `$env:LOCALAPPDATA\AntigravityServer` |
 | `-Version` | 要安装的版本（如 `5.0.4`） | 最新 release |
 | `-DryRun` | 只打印操作、不实际执行 | 关 |
-| `-Repo` | 源仓库（fork 时可覆盖） | `lbjlaq/Antigravity-Manager` |
+| `-Repo` | 源仓库（fork 时可覆盖） | `saltedFishAzhen/agy-acp` |
 | `-GithubMirror` | 下载代理前缀，如 `https://gh-proxy.org/` | 直连 GitHub |
 | `-AssetDir` | 本地资产目录（离线测试用） | 空 |
 
 `irm ... | iex` 管道形式无法传参。若需指定版本或安装路径，请以 scriptblock 方式调用：
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/lbjlaq/Antigravity-Manager/main/scripts/install-headless.ps1))) -InstallDir "$env:LOCALAPPDATA\AntigravityServer" -Version 5.0.4
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/saltedFishAzhen/agy-acp/main/scripts/install-headless.ps1))) -InstallDir "$env:LOCALAPPDATA\AntigravityServer" -Version 5.0.4
 ```
 
 两个安装脚本都会把二进制与 `dist/` 同级放在安装目录下，布局如下：
@@ -291,22 +251,7 @@ ABV_API_KEY='your-key' ./antigravity-server -p 8045
 > 安装脚本仅下载与解压文件，**不会**注册任何系统服务。进程管理请使用 systemd / NSSM / 任务计划程序。
 
 > [!TIP]
-> **🧪 Beta / 预览版镜像拉取**：
-> 若需使用最新的 Beta 预发布特性，请直接指定对应的 Beta 版本 Tag（预发布版本独立发布，不会覆盖 `latest` 稳定版标签）：
-> ```bash
-> # 拉取指定 Beta 预发布版本 (可在 Docker Hub 查看所有可用版本)
-> docker pull lbjlaq/antigravity-manager:v4.8.2-beta.0
-> 
-> # 运行 Beta 容器
-> docker run -d --name antigravity-manager-beta \
->   -p 8045:8045 \
->   -e API_KEY=sk-your-api-key \
->   -e WEB_PASSWORD=your-login-password \
->   -e ABV_MAX_BODY_SIZE=104857600 \
->   -v ~/.antigravity_tools:/root/.antigravity_tools \
->   lbjlaq/antigravity-manager:v4.8.2-beta.0
-> ```
-> 查看所有已发布的 Beta 镜像：[Docker Hub Tags](https://hub.docker.com/r/lbjlaq/antigravity-manager/tags)；若需直接运行未发版 Tag 的最新 `beta` 分支源码，可在本地直接构建：`docker build -t lbjlaq/antigravity-manager:beta -f docker/Dockerfile .`。
+> `latest` 会随新标签更新。需要固定版本时，指定版本标签，例如 `docker pull ghcr.io/saltedfishazhen/agy-acp:v5.0.8-acp.1`。
 
 #### 🔐 鉴权逻辑说明
 *   **场景 A：仅设置了 `API_KEY`**

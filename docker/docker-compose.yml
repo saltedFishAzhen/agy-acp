@@ -3,7 +3,7 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: lbjlaq/antigravity-manager
+    image: ghcr.io/saltedfishazhen/agy-acp:latest
     container_name: antigravity-manager
     init: true  # 启用 init 进程管理信号并及时回收子进程
     network_mode: host  # 使用宿主机网络，可直接访问 localhost:8045
